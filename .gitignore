@@ -5,6 +5,7 @@ outputs/
 logs/
 # 環境と設定(個人のパスが入る)
 .venv/
+.venv.incomplete-*/
 venv/
 studio.local.toml
 __pycache__/

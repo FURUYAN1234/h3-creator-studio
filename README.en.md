@@ -7,7 +7,7 @@
 
 The UI language can be switched between **日本語 / English** next to the Help button at the top right (the choice is remembered in the browser; by default it follows the browser language). Progress, error and engine-status messages from the server follow the chosen language too (a few untranslated messages and the engines' own logs stay as they are).
 
-Note: the installer (`setup.bat` / `setup.sh`) prints its output and questions in Japanese. This README quotes the key messages with translations, and the two notices `setup.bat` shows about uv also carry an English line.
+Note: the installer (`setup.bat` / `setup.sh`) prints its component setup output and questions in Japanese. This README quotes the key messages with translations.
 
 **Images, videos with audio, music, text-to-speech, music videos, story videos and editing, all in one browser tab. Everything runs locally, and there are no nodes to wire up.**
 A creative studio for everyone that brings the ideas of the author's earlier creation tools together in one place.
@@ -69,7 +69,7 @@ Storage breakdown (model sizes as installed through each engine's low-VRAM prepa
 ### Prerequisites
 
 - **An NVIDIA driver that supports CUDA 13 (580 or later).** The image engine uses torch 2.11 (cu130), and the video and music engines use cu128 torch builds. With an older driver, the engines cannot use CUDA and fail to start.
-- **On Windows 10**, the one-line install below (`winget`) needs the **App Installer** from the Microsoft Store (Windows 11 ships with it). Without it, install it from the Store, or install Git, Python 3.12 and ffmpeg by hand (`setup.bat` installs uv itself).
+- On Windows 10, the optional manual `winget` commands need **App Installer** from the Microsoft Store. The standard `run.bat` prepares its runtime tools in your user profile.
 
 ## Engines under the hood
 
@@ -90,10 +90,17 @@ What the engines can't do on their own is **manage VRAM and CPU memory**, and th
 
 ## Installation
 
-The first run spends **several hours downloading models** (about 175GB). Even on a fast connection, plan for more than an hour.
-If you stop partway, run setup again and it picks up where it left off.
+A fresh set of models and environments takes about 175GB of storage. Model downloads can take several hours. If you stop partway, run setup again to resume.
 
-### Windows (quick version)
+### Windows (start with `run.bat`)
+
+Get this fork and, if you download a ZIP, extract the entire archive to a short path. Double-click `run.bat` in the extracted folder. It prepares Git, Python 3.12, ffmpeg and uv when needed, starts the studio and opens the browser. Keep your internet connection available during setup. [FURU public fork](https://github.com/FURUYAN1234/h3-creator-studio)
+
+If another installed studio is in the same parent folder, the launcher checks for reusable engine environments and model locations. It retains your existing configuration and refers to compatible assets in their original locations.
+
+Normal startup prepares the missing software and default models, then starts the studio. Compatible installed engines and models are reused. Check the storage requirements above before downloading models. Use `run.bat --no-models` to prepare only the environment, or `setup.bat --only h3,h3image` to select engines. Run the same command again to resume an interrupted setup.
+
+### Windows (manual installation of tools)
 
 1. Open **PowerShell** (type "PowerShell" in the Start menu), paste the line below and run it (installs Git, Python and ffmpeg).
 
@@ -104,12 +111,12 @@ If you stop partway, run setup again and it picks up where it left off.
 2. **Close and reopen** PowerShell, then paste the following (clones into `C:\` and starts setup; downloading the models takes several hours).
 
    ```powershell
-   cd C:\; git clone https://github.com/animede/h3-creator-studio.git; cd h3-creator-studio; .\setup.bat
+   cd C:\; git clone https://github.com/FURUYAN1234/h3-creator-studio.git; cd h3-creator-studio; .\setup.bat
    ```
 
    The audio processing tools used by the Music Video tab and the Short Video tab (when using a song), about 1.3GB, are installed by the same line. To skip them, use `.\setup.bat --no-mv`. You can add them later with the **Install tools** button on the Music Video tab or `.\setup.bat --only mvtools`.
 
-   If it tells you to reopen PowerShell and run it again ("PowerShell を開き直してもう一度実行"), reopen it and run `cd C:\h3-creator-studio; .\setup.bat` again.
+   If PowerShell cannot see tools you installed manually, reopen it and run `cd C:\h3-creator-studio; .\setup.bat`.
 
 3. At the end setup asks whether to create a desktop launcher (YUZU Creator Studio) — press Enter. From then on, **double-click the desktop icon**: the studio starts and opens **http://127.0.0.1:8700** in your browser once it is ready (if it is already running, it just opens the browser). Without the icon, start it with `.\run.bat` and open the address in your browser.
 
@@ -129,17 +136,16 @@ When they are installed, **close PowerShell and reopen it** (so it picks up what
 
 ```powershell
 cd C:\
-git clone https://github.com/animede/h3-creator-studio.git
+git clone https://github.com/FURUYAN1234/h3-creator-studio.git
 cd C:\h3-creator-studio
 .\setup.bat
 ```
 
 - **Put it in a short, ASCII-only path such as `C:\h3-creator-studio`.** Some tools fail under long paths or a user name with Japanese characters.
-- **Get it with `git clone` (not the GitHub ZIP).** With the ZIP, the line endings (CRLF) of the `.bat` files can break and they may not run.
+- Use `git clone` if you plan to update the checkout with Git. If you download a ZIP, extract the entire archive before launch.
 - Pressing Ctrl+C in the console asks "Terminate batch job (Y/N)?" (「バッチ ジョブを終了しますか」). Answer **Y**. Also, clicking inside the window while QuickEdit mode is on pauses output, and the server looks frozen (press Enter to resume).
 
-`setup.bat` installs uv (a Python tool), clones the engines into `components\`, and prepares the environments and models.
-If it tells you to reopen PowerShell and run it again right after installing uv, do just that (only uv has been installed at that point).
+`setup.bat` prepares any missing tools, clones engines into `components\`, and prepares the selected environments and models. The launcher stores its portable tools under `%LOCALAPPDATA%\YUZU-Creator-Studio\WindowsRuntime`, so it can use them in the same console session.
 
 ### Linux
 
@@ -537,7 +543,7 @@ Engine names are `h3` / `h3image` / `ace` / `aivis`.
 
 setup puts almost nothing outside the cloned folder.
 
-1. Stop the studio (`Ctrl+C` in the `run.bat` window) and **delete the cloned folder (such as `C:\h3-creator-studio`) as a whole**. The engines (`components\`), the bundled LLM (`components\llm`), the Music Video audio tools (`components\mvtools`), your outputs (`outputs\`), the logs (`logs\`) and the supervisor's environment (`.venv\`) are all inside it. Move any outputs you want to keep out of `outputs\` first. If you pointed `dir` or `components_dir` in `studio.local.toml` elsewhere, delete that too.
+1. Stop the studio (`Ctrl+C` in the `run.bat` window) and **delete the cloned folder (such as `C:\h3-creator-studio`) as a whole**. The engines (`components\`), the bundled LLM (`components\llm`), the Music Video audio tools (`components\mvtools`), your outputs (`outputs\`), the logs (`logs\`) and the supervisor's environment (`.venv\`) are inside it. Move any outputs you want to keep out of `outputs\` first. If `studio.local.toml` refers to a different installation, keep its shared engines and models in that location.
 2. What remains outside the folder can be removed by hand if you don't need it.
    - **uv** (the Python tool): on Linux `~/.local/bin/uv`; on Windows either the winget package (`winget uninstall --id astral-sh.uv`) or `%USERPROFILE%\.local\bin\uv.exe`. `uv python dir` and `uv cache dir` show where the Python it installed and its cache live (`uv cache clean` empties the cache).
    - **The Hugging Face cache**, used by the video and image engines when they download models: `~/.cache/huggingface` on Linux, `%USERPROFILE%\.cache\huggingface` on Windows.

@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
@@ -24,6 +26,136 @@ def touch(p: Path, text: str = "x") -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
     return p
+
+
+class WindowsLauncherReuseTest(unittest.TestCase):
+    def test_reuses_verified_model_references_without_overwriting_a_local_setting(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            current, other = root / "new-studio", root / "existing-studio"
+            engine, cache = other / "engine", other / "models"
+            touch(current / "studio.toml", '[components.h3]\nrepo = "minimax-h3"\n')
+            touch(current / "studio.local.toml", '[components.h3.env]\nKEEP = "user choice"\n')
+            touch(other / "studio/config.py")
+            other_config = touch(other / "studio.toml", (
+                '[components.h3]\ndir = "engine"\n[components.h3.env]\n'
+                f'H3_TRANSFORMER_PREQUANT_DIR = {S.toml_string(cache)}\n'
+                'HF_TOKEN = "this value must never be copied"\n'
+            ))
+            original = other_config.read_bytes()
+            touch(mv_audio.venv_python(engine / "venv"))
+            touch(cache / S.h3cache.BASE_CACHE / "config.json")
+            touch(cache / S.h3cache.BASE_CACHE / "meta.json")
+
+            actual = S.reuse_launcher_components(S.load_settings(current), ["h3"])
+
+            self.assertEqual(actual.component_dir("h3"), engine.resolve())
+            self.assertEqual(actual.component_env("h3")["KEEP"], "user choice")
+            self.assertNotIn("HF_TOKEN", actual.component_env("h3"))
+            self.assertEqual(S.launcher_component_status(actual, "h3"), (True, True))
+            self.assertEqual(other_config.read_bytes(), original)
+
+    def test_no_models_skips_download_for_an_existing_engine(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace) / "studio"
+            touch(root / "studio.toml", '[components.h3]\nrepo = "minimax-h3"\n')
+            touch(mv_audio.venv_python(root / "components/minimax-h3/venv"))
+
+            with mock.patch.dict(os.environ, {"HOME": workspace, "USERPROFILE": workspace}, clear=True), \
+                 mock.patch.object(S, "REPO_ROOT", root), \
+                 mock.patch.object(mv_audio, "tools_available", return_value=True), \
+                 mock.patch.object(S, "check_prerequisites") as prerequisites, \
+                 mock.patch.object(S, "say") as log:
+                self.assertEqual(S.main(["--windows-launcher", "--no-models"]), 0)
+            prerequisites.assert_not_called()
+            self.assertTrue(any("未準備のモデル: h3" in item.args[0] for item in log.call_args_list))
+
+    def test_default_windows_start_prepares_missing_model_for_reused_engine(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace) / "studio"
+            engine = Path(workspace) / "existing-engine"
+            touch(root / "studio.toml", f'[components.h3]\ndir = {S.toml_string(engine)}\n')
+            touch(mv_audio.venv_python(engine / "venv"))
+            touch(engine / "scripts/prepare_lowvram.py")
+            checked = engine / "models/prequant"
+            touch(checked / S.h3cache.BASE_CACHE / "config.json")
+            touch(checked / S.h3cache.BASE_CACHE / "meta.json")
+
+            def finish_ref_cache(step, directory):
+                self.assertEqual(directory, engine)
+                self.assertIn("--ref", step.argv)
+                self.assertIn("--keep-source", step.argv)
+                self.assertIn("--skip-transformer", step.argv)
+                touch(checked / S.h3cache.REF_CACHE / "config.json")
+                touch(checked / S.h3cache.REF_CACHE / "meta.json")
+                return True
+
+            with mock.patch.dict(os.environ, {"HOME": workspace, "USERPROFILE": workspace}, clear=True), \
+                 mock.patch.object(S, "REPO_ROOT", root), \
+                 mock.patch.object(mv_audio, "tools_available", return_value=True), \
+                 mock.patch.object(S, "check_prerequisites", return_value=True) as preflight, \
+                 mock.patch.object(S, "run_step", side_effect=finish_ref_cache) as run_step, \
+                 mock.patch.object(S, "ask_yes") as prompt:
+                self.assertEqual(S.main(["--windows-launcher"]), 0)
+            self.assertEqual(preflight.call_args.args[:2], (["h3"], True))
+            run_step.assert_called_once()
+            prompt.assert_not_called()
+
+    def test_default_windows_start_runs_official_model_steps_for_a_fresh_engine(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace) / "studio"
+            touch(root / "studio.toml", '[components.h3image]\nrepo = "minimax-h3-image-server"\n')
+            invoked = []
+
+            def create_engine(url, directory):
+                self.assertEqual(url, S.COMPS["h3image"].url)
+                touch(directory / ".git")
+                return True
+
+            def prepare(step, directory):
+                invoked.append(step.argv)
+                if "--build-cache" in step.argv:
+                    touch(mv_audio.venv_python(directory / ".venv"))
+                    touch(directory / "models/te/config.json")
+                    quant = next(iter(S.h3imgcache.QUANT_DIRS.values()))
+                    tag = S.h3imgcache.STEP_TAGS[S.h3imgcache.DEFAULT_STEPS]
+                    touch(directory / "models/cache" / (quant + tag) / S.h3imgcache.MARKERS[0])
+                return True
+
+            with mock.patch.dict(os.environ, {"HOME": workspace, "USERPROFILE": workspace}, clear=True), \
+                 mock.patch.object(S, "REPO_ROOT", root), \
+                 mock.patch.object(mv_audio, "tools_available", return_value=True), \
+                 mock.patch.object(S, "check_prerequisites", return_value=True), \
+                 mock.patch.object(S, "ensure_uv_on_path", return_value=True), \
+                 mock.patch.object(S, "git_clone", side_effect=create_engine) as clone, \
+                 mock.patch.object(S, "run_step", side_effect=prepare), \
+                 mock.patch.object(S, "ask_yes") as prompt:
+                self.assertEqual(S.main(["--windows-launcher"]), 0)
+            clone.assert_called_once()
+            self.assertTrue(any("--build-cache" in command for command in invoked))
+            prompt.assert_not_called()
+
+    def test_interrupted_clone_leaves_no_engine_to_confuse_the_next_start(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            parent = Path(workspace)
+            engine = parent / "engine"
+            writes = []
+
+            def clone(argv):
+                path = Path(argv[-1])
+                self.assertFalse(engine.exists())
+                touch(path / ".git" / "HEAD")
+                writes.append(path)
+                return 1 if len(writes) == 1 else 0
+
+            with mock.patch.object(S.subprocess, "call", side_effect=clone), mock.patch.object(S, "say"):
+                self.assertFalse(S.git_clone("https://example.invalid/engine.git", engine))
+                self.assertFalse(engine.exists())
+                self.assertTrue(S.git_clone("https://example.invalid/engine.git", engine))
+                self.assertTrue((engine / ".git" / "HEAD").is_file())
+                self.assertFalse(S.git_clone("https://example.invalid/engine.git", engine))
+            self.assertEqual(len(writes), 2)
+            self.assertFalse(any(path.exists() for path in writes))
 
 
 class DecideSourceTest(unittest.TestCase):
@@ -300,11 +432,49 @@ class AivisLayoutTest(unittest.TestCase):
             touch(dest / "AivisSpeech-Engine" / "engine_internal" / "x")
 
         with mock.patch("platform.machine", return_value="x86_64"):
-            exe = S.install_aivis(target, "linux", fetch=fetch, extract=extract)
+            exe = S.install_aivis(target, "linux", fetch=fetch, extract=extract,
+                                  expected_sha256=hashlib.sha256(b"archive").hexdigest())
         self.assertEqual(exe, target / "run")
         self.assertTrue(fetched[0].endswith("Linux-x64-1.2.0.7z.001"))
         self.assertFalse((self.root / "components" / "_download").exists())
         self.assertFalse((self.root / "components" / "AivisSpeech-Engine.tmp").exists())
+
+    def test_keeps_verified_archive_after_failed_extraction(self):
+        target = self.root / "components" / "AivisSpeech-Engine"
+        other = touch(target.parent / "_download" / "other-archive", "keep")
+        expected = hashlib.sha256(b"archive").hexdigest()
+        fetch = mock.Mock(side_effect=lambda url, dest: touch(dest, "archive"))
+        with mock.patch("platform.machine", return_value="AMD64"):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                S.install_aivis(target, "win32", fetch=fetch, extract=mock.Mock(side_effect=RuntimeError("interrupted")),
+                                expected_sha256=expected)
+            installed = S.install_aivis(target, "win32", fetch=fetch,
+                                         extract=lambda archive, dest: touch(dest / "run.exe"),
+                                         expected_sha256=expected)
+        fetch.assert_called_once()
+        self.assertEqual(installed, target / "run.exe")
+        self.assertEqual(other.read_text(), "keep")
+
+    def test_wrong_archive_hash_never_reaches_the_extractor(self):
+        target = self.root / "components" / "AivisSpeech-Engine"
+        extract = mock.Mock()
+        with mock.patch("platform.machine", return_value="AMD64"), self.assertRaisesRegex(RuntimeError, "SHA-256"):
+            S.install_aivis(target, "win32", fetch=lambda url, dest: touch(dest, "unexpected"), extract=extract)
+        extract.assert_not_called()
+        self.assertFalse(target.exists())
+
+    def test_http_download_resumes_a_partial_archive(self):
+        import httpx
+
+        url = S.aivis_url("win32")
+        dest = self.root / "voice.7z.001"
+        touch(dest.with_name(dest.name + ".part"), "abc")
+        response = httpx.Response(206, headers={"Content-Range": "bytes 3-5/6"},
+                                  content=b"def", request=httpx.Request("GET", url))
+        with mock.patch.object(httpx, "stream", return_value=nullcontext(response)) as stream:
+            S.download(url, dest)
+        self.assertEqual(stream.call_args.kwargs["headers"]["Range"], "bytes=3-")
+        self.assertEqual(dest.read_bytes(), b"abcdef")
 
     def test_extract_7z_single_volume_named_001(self):
         import py7zr
@@ -764,26 +934,23 @@ if __name__ == "__main__":
 
 
 class SetupBatTest(unittest.TestCase):
-    """setup.bat の書き方(Windows の cmd は .bat を画面のコードページで 1 行ずつ読む)。"""
+    """Keep both Windows entry points independent of the console code page."""
 
-    def lines(self):
-        raw = (_path.parent.parent / "setup.bat").read_bytes()
-        self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))          # CRLF だけ
-        return raw.split(b"\r\n")
+    def wrapper(self, name):
+        return (_path.parent.parent / name).read_text(encoding="ascii")
 
-    def test_japanese_only_while_utf8(self):
-        lines = self.lines()
-        first = lines.index(b"chcp 65001 >nul")
-        self.assertTrue(all(line.isascii() for line in lines[:first]))   # 切り替える前は ASCII だけ
+    def test_both_entry_points_keep_the_original_code_page(self):
+        for name in ("run.bat", "setup.bat"):
+            text = self.wrapper(name)
+            self.assertNotIn("chcp", text)
+            self.assertIn('"%~dp0scripts\\windows-launch.ps1"', text)
+            self.assertIn("endlocal & exit /b %RC%", text)
 
-    def test_python_runs_with_the_original_code_page(self):
-        # Windows 10 のコンソールは 65001 で日本語の無い字体に替わり、setup.py の質問が読めなかった(2026-11-26)
-        lines = self.lines()
-        run = next(i for i, line in enumerate(lines) if line.startswith(b".venv\\Scripts\\python.exe scripts\\setup.py"))
-        back = max(i for i in range(run) if b"chcp %OLDCP%" in lines[i])
-        utf8 = next(i for i in range(run, len(lines)) if lines[i] == b"chcp 65001 >nul")
-        self.assertTrue(all(not line.strip() or line.startswith(b"rem ") for line in lines[back + 1:run]))
-        self.assertTrue(all(line.isascii() for line in lines[back:utf8 + 1]))   # 元のコードページで読む行は ASCII だけ
+    def test_run_and_setup_forward_their_own_arguments(self):
+        self.assertIn("-Mode Setup %*", self.wrapper("setup.bat"))
+        run = self.wrapper("run.bat")
+        self.assertIn("-Mode Run --open", run)
+        self.assertIn("-Mode Run %*", run)
 
 
 class ShortcutTest(unittest.TestCase):

@@ -68,7 +68,7 @@ GIF は冒頭 14 秒(クリックで元の動画)。元の動画と、作った�
 ### 前提
 
 - **NVIDIA のドライバは CUDA 13 に対応したもの(580 以降)**。画像のエンジンが torch 2.11(cu130)を、動画と音楽のエンジンが cu128 の torch を使うため。ドライバが古いと、エンジンが CUDA を使えず起動に失敗する。
-- **Windows 10** で下の「かんたん版」の 1 行(`winget`)を使うには、Microsoft Store の **アプリ インストーラー** が要る(Windows 11 には最初から入っている)。無ければ Store から入れるか、Git・Python 3.12・ffmpeg を手で入れる(uv は `setup.bat` が入れる)。
+- Windows で自分で `winget` を使う場合、Windows 10 では Microsoft Store の **アプリ インストーラー** が必要。標準の `run.bat` はユーザー領域に必要な道具を用意する。
 
 ## 中で動いているエンジン
 
@@ -89,10 +89,17 @@ GIF は冒頭 14 秒(クリックで元の動画)。元の動画と、作った�
 
 ## インストール
 
-初回は **モデルのダウンロードで数時間**(約 175GB)かかる。回線が速くても 1 時間以上は見ておく。
-途中で止めても、もう一度 setup を実行すれば続きから進む。
+新しくモデルをすべて用意する場合、モデルと環境の保存に約175GBを使う。モデルの取得には数時間かかることがある。途中で止めても、もう一度 setup を実行すれば続きから進む。
 
-### Windows(かんたん版)
+### Windows(`run.bat` から起動)
+
+このフォークを取得し、ZIPを使う場合は全体を短いパスへ展開する。直下の `run.bat` をダブルクリックすると、足りない Git・Python 3.12・ffmpeg・uv をユーザー領域へ準備し、スタジオを起動してブラウザを開く。初回の取得にはインターネット接続が必要。[FURU公開フォーク](https://github.com/FURUYAN1234/h3-creator-studio)
+
+同じ親フォルダーに導入済みのスタジオがある場合は、使えるエンジン環境と既存のモデルの場所を調べ、現在の `studio.local.toml` に設定済みの箇所を保ったうえで参照する。エンジンやキャッシュを移動せずに使える。
+
+通常起動では不足している実行環境と既定のモデルを準備し、そのまま起動する。既存のエンジンやモデルを参照できる場合は再取得を省く。新しいモデルを取得する場合は、先に上の容量を確認する。環境の準備だけを試す場合は `run.bat --no-models`、対象を絞って準備する場合は `setup.bat --only h3,h3image` を使える。取得の途中で停止した場合は、同じ操作で続きから進める。
+
+### Windows(道具を手動で導入する場合)
 
 1. **PowerShell** を開き(スタートメニューで「PowerShell」と入力)、次の 1 行を貼り付けて実行する(Git、Python、ffmpeg の 3 つが入る)。
 
@@ -103,12 +110,12 @@ GIF は冒頭 14 秒(クリックで元の動画)。元の動画と、作った�
 2. PowerShell を **閉じて開き直し**、次を貼り付ける(`C:\` 直下に取り込んで、セットアップを始める。モデルのダウンロードで数時間)。
 
    ```powershell
-   cd C:\; git clone https://github.com/animede/h3-creator-studio.git; cd h3-creator-studio; .\setup.bat
+   cd C:\; git clone https://github.com/FURUYAN1234/h3-creator-studio.git; cd h3-creator-studio; .\setup.bat
    ```
 
    MV タブとショート動画タブ(曲を使うとき)が使う音声処理の道具(約 1.3GB)も、この 1 行で一緒に入る。要らなければ `.\setup.bat --no-mv` で飛ばせる。後からでも、MV タブの「道具を入れる」ボタンか `.\setup.bat --only mvtools` で入れられる。
 
-   途中で「PowerShell を開き直してもう一度実行」と出たら、開き直して `cd C:\h3-creator-studio; .\setup.bat` をもう一度。
+   手動でインストールした道具がPowerShellから見つからない場合は、PowerShellを開き直して `cd C:\h3-creator-studio; .\setup.bat` を実行する。
 
 3. 最後に「デスクトップに起動アイコン(YUZU Creator Studio)を作りますか? [Y/n]」と聞くので Enter。以後は**デスクトップのアイコンをダブルクリック**すると、スタジオが起動して、準備ができるとブラウザで **http://127.0.0.1:8700** が開く(起動中ならブラウザを開くだけ)。アイコンを作らなかったときは `.\run.bat` で起動し、ブラウザで開く。
 
@@ -128,17 +135,16 @@ winget install --id Gyan.FFmpeg -e --source winget
 
 ```powershell
 cd C:\
-git clone https://github.com/animede/h3-creator-studio.git
+git clone https://github.com/FURUYAN1234/h3-creator-studio.git
 cd C:\h3-creator-studio
 .\setup.bat
 ```
 
 - **置き場所は `C:\h3-creator-studio` のような短い英数字のパスにする。** 長いパスや日本語のユーザー名の下だと、動かない道具がある。
-- **入手は `git clone` で行う(GitHub の ZIP は使わない)。** ZIP だと `.bat` の改行コード(CRLF)が崩れて動かないことがある。
+- Gitで更新を続ける場合は `git clone` を使う。ZIPを使う場合は全体を展開し、展開先から起動する。
 - コンソールで Ctrl+C を押すと「バッチ ジョブを終了しますか」と聞かれる。**Y** を答える。また、簡易編集モードのままウィンドウの中をクリックすると出力が止まり、サーバーが固まったように見える(Enter で再開する)。
 
-`setup.bat` は uv(Python の道具)を入れ、エンジンを `components\` に取り込み、環境とモデルを用意する。
-uv を入れた直後に「PowerShell を開き直してもう一度実行」と出たら、その通りにする(ここまでで入れたのは uv だけ)。
+`setup.bat` は不足している道具を用意し、エンジンを `components\` に取り込み、選んだ環境とモデルを準備する。ランチャーが取得した道具はユーザー領域の `%LOCALAPPDATA%\YUZU-Creator-Studio\WindowsRuntime` に置くため、同じ起動の中でそのまま使える。
 
 ### Linux
 
@@ -536,7 +542,7 @@ Claude などの AI エージェントから、言葉の指示でスタジオを
 
 setup は、取り込んだフォルダの外にはほとんど何も入れない。
 
-1. スタジオを止めて(`run.bat` の画面で `Ctrl+C`)、**取り込んだフォルダ(`C:\h3-creator-studio` など)を丸ごと消す**。エンジン(`components\`)、同梱 LLM(`components\llm`)、MV の音声処理の道具(`components\mvtools`)、生成物(`outputs\`)、ログ(`logs\`)、管理役の環境(`.venv\`)は、すべてこの中にある。残したい生成物は、先に `outputs\` から出しておく。`studio.local.toml` の `dir` や `components_dir` で別の場所を指した人は、そこも消す。
+1. スタジオを止めて(`run.bat` の画面で `Ctrl+C`)、**取り込んだフォルダ(`C:\h3-creator-studio` など)を丸ごと消す**。エンジン(`components\`)、同梱 LLM(`components\llm`)、MV の音声処理の道具(`components\mvtools`)、生成物(`outputs\`)、ログ(`logs\`)、管理役の環境(`.venv\`)はこの中にある。残したい生成物は、先に `outputs\` から出しておく。`studio.local.toml` が別の場所を参照している場合、共有のエンジンとモデルは元の場所に残す。
 2. フォルダの外に残るものは、要らなければ自分で消す。
    - **uv**(Python の道具): Linux は `~/.local/bin/uv`、Windows は winget で入れたもの(`winget uninstall --id astral-sh.uv`)か `%USERPROFILE%\.local\bin\uv.exe`。uv が入れた Python とキャッシュの場所は `uv python dir` と `uv cache dir` で分かる(キャッシュは `uv cache clean`)。
    - **Hugging Face のキャッシュ**: 動画・画像のエンジンがモデルを取得するときに使う。Linux は `~/.cache/huggingface`、Windows は `%USERPROFILE%\.cache\huggingface`。
