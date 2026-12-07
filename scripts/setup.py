@@ -16,14 +16,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 import re
 import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,10 +35,6 @@ from studio.config import Settings, load_settings  # noqa: E402
 
 AIVIS_VERSION = "1.2.0"
 AIVIS_BASE = f"https://github.com/Aivis-Project/AivisSpeech-Engine/releases/download/{AIVIS_VERSION}/"
-AIVIS_SHA256 = {
-    "windows": "bfbceba2e14dc7f23c7f3695f9ac0381baf91b15d6544e98384574eaadd271f3",
-    "linux": "a4b1cc790e9a1522d880e063d788ea2c33df909e88e764d8ae5a17e3597b15b5",
-}
 MIN_RAM_GIB = 30           # 32GB の PC は 31 GiB 台で見えることがあるので、少し下に線を引く
 MIN_VRAM_GIB = 5.8         # 6GB のカードは 5.9〜6.0 GiB で見える
 NEED_DISK_GIB = 175            # 4 つのエンジンのモデル(約 145GB。動画の参照モード用キャッシュ 32GB と画像の本体のキャッシュ 11GB を含む)と Python 環境(約 25GB)の合計
@@ -61,8 +55,8 @@ COMPS = {
                "モデルの準備は約 60GB のダウンロードです。回線次第で数時間かかります(途中で止まっても再実行で続きから進みます)"),
     "h3image": Comp("h3image", "MiniMax-H3-Image(画像)", "minimax-h3-image-server",
                     "https://github.com/animede/minimax-h3-image-server.git",
-                    "モデルは約 25GB、本体のキャッシュは使うステップ数ごとに約 11GB 保存します。"
-                    "既存のテキストエンコーダを共有できない場合、準備中に約 67GB のエンコーダと約 62GB の本体を取得します。GPU を使います"),
+                    "モデルの準備は約 25GB のダウンロードと量子化、続けて本体のキャッシュ(既定のステップ数 3、約 11GB)の作成です。"
+                    "キャッシュは bf16 の本体(約 62GB)をシャード 1 つずつ取得して作り、取得した分は消します。回線次第で 1〜2 時間かかり、GPU を使います"),
     "ace": Comp("ace", "ACE-Step(音楽)", "ACE-Step-1.5-fast", "https://github.com/animede/ACE-Step-1.5-fast.git",
                 "モデルは 2B 系だけ(約 15GB)です"),
     "aivis": Comp("aivis", "AivisSpeech(音声合成)", "AivisSpeech-Engine", None),
@@ -205,24 +199,20 @@ def _bare(line: str) -> str:
     return s.split("#", 1)[0].strip() if s.startswith("[") else s
 
 
-def write_local_value(local_toml: Path, head: str, key: str, value) -> None:
-    """Set one value in a named TOML table while preserving the other settings."""
+def write_local_dir(local_toml: Path, name: str, path: Path) -> None:
+    """studio.local.toml に [components.<name>] dir = '...' を足す(無ければ作る)。同じ節があれば、その節の dir の行を置き換える。"""
     lines = local_toml.read_text(encoding="utf-8").splitlines() if local_toml.is_file() else []
-    entry = f"{key} = {toml_string(value)}"
+    head, entry = f"[components.{name}]", f"dir = {toml_string(path)}"
     if head in (_bare(ln) for ln in lines):
         i = next(k for k, ln in enumerate(lines) if _bare(ln) == head)
         j = next((k for k in range(i + 1, len(lines)) if lines[k].lstrip().startswith("[")), len(lines))
-        body = [ln for ln in lines[i + 1:j] if not re.match(rf"\s*{re.escape(key)}\s*=", ln)]
+        body = [ln for ln in lines[i + 1:j] if not re.match(r"\s*dir\s*=", ln)]
         lines = lines[:i + 1] + [entry] + body + lines[j:]
     else:
         if lines and lines[-1].strip():
             lines.append("")
         lines += [head, entry]
     local_toml.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def write_local_dir(local_toml: Path, name: str, path: Path) -> None:
-    write_local_value(local_toml, f"[components.{name}]", "dir", path)
 
 
 def write_local_env(local_toml: Path, name: str, key: str, value: str) -> bool:
@@ -399,8 +389,7 @@ def h3_cache_step(h3_dir: Path, venv: Path, want_ref: bool = True, env: dict = N
     return Step("h3: 量子化キャッシュの準備(scripts/prepare_lowvram.py)", [str(venv), script] + (["--ref"] if want_ref else []), env=step_env)
 
 
-def plan_existing_h3(h3_dir: Path, want_ref: bool = True, env: dict = None, plat: str = None,
-                     *, automatic: bool = False) -> Optional[Step]:
+def plan_existing_h3(h3_dir: Path, want_ref: bool = True, env: dict = None, plat: str = None) -> Optional[Step]:
     """既に入れてあるエンジン(h3)の量子化キャッシュを確かめて知らせ、足りなければ作るか聞く(既定は「はい」)。作るなら、その手順を返す
     (走らせるのは、ほかのエンジンの準備と同じ段で)。聞かないで None を返すのは: 足りている / エンジンの venv が無い(先に install)/
     この PC ではエンジンが起動時に bf16 から作れる(Linux で RAM 48GB 以上。ここで prepare を走らせると、エンジンが使う bf16 の重みを
@@ -422,31 +411,18 @@ def plan_existing_h3(h3_dir: Path, want_ref: bool = True, env: dict = None, plat
         say("  このエンジンは古く、キャッシュを作る scripts/prepare_lowvram.py がありません。README の「エンジンの更新(git pull)」で"
             "更新してから、setup をもう一度実行してください")
         return None
-    if not automatic and not (h3cache.group_offload(env) and h3cache.file_streaming(env, plat)):
+    if not (h3cache.group_offload(env) and h3cache.file_streaming(env, plat)):
         say("  この PC では、エンジンが起動時に bf16 の重みから作れるので、無くても動きます。先に作っておくなら(bf16 の重みは消さずに残します):")
         say("    " + h3cache.prepare_command(h3_dir, env, plat, ref=want_ref, keep_source=True))
         return None
     say("  この PC(Windows、または RAM 48GB 未満)では、エンジンは重みをこのキャッシュのファイルから流すので、無いと使えません")
-    disk = sum(H3_CACHE_DISK_GB[k] for k in st["missing"])
-    if automatic:
-        say(f"  量子化キャッシュ用に約 {disk}GB の空きが必要です。共有元を保護するため、取得した元シャードも別途 HF キャッシュに残します。")
-    else:
-        say(f"  作るには数時間かかります(重みをシャード 1 つずつ取得して量子化し、取得した分は消す。ディスクの空き 約 "
-            f"{disk}GB、RAM 16GB で作れます。GPU は使いません)")
-    if not automatic and not ask_yes("  いま作りますか?"):
+    say(f"  作るには数時間かかります(重みをシャード 1 つずつ取得して量子化し、取得した分は消す。ディスクの空き 約 "
+        f"{sum(H3_CACHE_DISK_GB[k] for k in st['missing'])}GB、RAM 16GB で作れます。GPU は使いません)")
+    if not ask_yes("  いま作りますか?"):
         say("  作らずに進みます。後で作るなら(スタジオを止めてから):")
         say("    " + h3cache.prepare_command(h3_dir, env, plat, ref=want_ref))
         return None
-    step = h3_cache_step(h3_dir, st["venv"], want_ref, env, plat)
-    if automatic:
-        # The cache may be shared with a separate installation.
-        step.argv.append("--keep-source")
-        if st["base"]:
-            step.argv.append("--skip-transformer")
-        for key in ("HF_HOME", "HF_HUB_CACHE"):
-            if key in env:
-                step.env[key] = env[key]
-    return step
+    return h3_cache_step(h3_dir, st["venv"], want_ref, env, plat)
 
 
 # ---- 画像のエンジン(h3image)のテキストエンコーダ: 動画のエンジン(h3)が作った量子化済みを使う ----
@@ -527,7 +503,7 @@ def h3image_cache_status(img_dir: Path, steps: int = None, env: dict = None, pla
 
 
 def plan_existing_h3image(img_dir: Path, steps: int = None, env: dict = None, plat: str = None,
-                          extra_env: dict = None, *, automatic: bool = False) -> Optional[Step]:
+                          extra_env: dict = None) -> Optional[Step]:
     """既に入れてあるエンジン(h3image)の本体のキャッシュとテキストエンコーダを確かめ、無ければ作るか聞く(既定は「はい」)。作るなら手順を返す。
     venv が無い・端末でない・「いいえ」なら、作るコマンドを出して None。extra_env は prepare_models.py に渡す環境変数
     (動画のエンジンのテキストエンコーダを使うときの H3IMG_TE_DIR。env にも重ねて確かめる)。"""
@@ -552,17 +528,14 @@ def plan_existing_h3image(img_dir: Path, steps: int = None, env: dict = None, pl
         return None
     say("  いま作ると、ここで 1 時間ほど(テキストエンコーダも作るなら、さらに 67GB の取得)かかります"
         "(GPU を使います。取得した bf16 のシャードは 1 つずつ消すので、ディスクの空きは約 40GB で足ります)")
-    if not automatic and not ask_yes("  いま作りますか?"):
+    if not ask_yes("  いま作りますか?"):
         say("  作らずに進みます。後で作るなら(スタジオを止めてから):")
         say("    " + command)
         return None
     script = "scripts\\prepare_models.py" if is_win(plat) else "scripts/prepare_models.py"
     step_env = {**({"HF_HUB_DISABLE_SYMLINKS": "1"} if is_win(plat) else {}), **extra_env}
-    argv = [str(st["venv"]), script, "--build-cache", str(st["steps"])]
-    if automatic:
-        argv.append("--keep-source")
     return Step(f"h3image: モデルの準備と本体のキャッシュ(scripts/prepare_models.py --build-cache {st['steps']})",
-                argv, env=step_env)
+                [str(st["venv"]), script, "--build-cache", str(st["steps"])], env=step_env)
 
 
 # ---- Windows: デスクトップの起動アイコン ----
@@ -638,113 +611,6 @@ def component_status(name: str, d: Path, plat: str = None, env: dict = None) -> 
     return find_aivis_exe(d, plat) is not None, None
 
 
-WINDOWS_MODEL_ENV = {
-    "h3": ("H3_TRANSFORMER_PREQUANT_DIR", "H3_TE_PREQUANT_DIR", "HF_HOME", "HF_HUB_CACHE"),
-    "h3image": (*h3imgcache.PREPARE_ENV_KEYS, "H3IMG_MODEL_DIR", "H3IMG_STEPS", "H3IMG_TRANSFORMER_QUANT", "HF_HOME", "HF_HUB_CACHE"),
-    "ace": ("HF_HOME", "HF_HUB_CACHE"),
-}
-
-
-def launcher_component_status(cfg: Settings, name: str) -> tuple:
-    directory = cfg.component_dir(name)
-    env = {**os.environ, **cfg.component_env(name)}
-    runtime, model = component_status(name, directory, env=env)
-    if name == "h3":
-        model = h3cache.cache_status(directory, env)["base"]
-    elif name == "h3image":
-        model = model and h3imgcache.steps_ready(directory, None, env)
-    return runtime, model
-
-
-def missing_launcher_models(cfg: Settings, enabled: list, want_ref: bool = True) -> list:
-    missing = [name for name in enabled if launcher_component_status(cfg, name)[1] is False]
-    if want_ref and "h3" in enabled and "h3" not in missing:
-        h3 = h3cache.cache_status(cfg.component_dir("h3"), h3cache.engine_env(cfg))
-        if not h3["ref"]:
-            missing.append("h3")
-    return missing
-
-
-def reuse_launcher_components(cfg: Settings, enabled: list) -> Settings:
-    """Reuse verified layouts from an adjacent studio without moving its models or editing its settings."""
-    from studio import mv_audio
-
-    local = cfg.root / "studio.local.toml"
-    if local.is_symlink():
-        return cfg
-    references = []
-    for sibling in sorted(cfg.root.parent.iterdir()):
-        if sibling == cfg.root or not (sibling / "studio.toml").is_file() or not (sibling / "studio/config.py").is_file():
-            continue
-        try:
-            references.append(load_settings(sibling))
-        except (OSError, ValueError, TypeError):
-            continue
-
-    reused = []
-    for name in enabled:
-        if cfg.components[name].get("dir") or launcher_component_status(cfg, name)[0]:
-            continue
-        matches = []
-        for reference in references:
-            if name not in reference.component_names():
-                continue
-            runtime, model = launcher_component_status(reference, name)
-            if runtime:
-                matches.append((model is not False, reference.component_dir(name), reference.component_env(name)))
-        home = decide_source(name, cfg, Path.home())
-        if home.action == "home":
-            runtime, model = component_status(name, home.path)
-            if runtime:
-                matches.append((model is not False, home.path, {}))
-        if not matches:
-            continue
-        _, directory, env = max(matches, key=lambda match: match[0])
-        reused.append((name, directory.resolve(), env))
-
-    mv_python = None
-    if not mv_audio.configured_python(cfg) and not mv_audio.tools_available(cfg):
-        reference = next((item for item in references if mv_audio.tools_available(item)), None)
-        if reference:
-            mv_python = mv_audio.tools_python(reference).resolve()
-    if not reused and mv_python is None:
-        return cfg
-
-    # Write paths and their model environment variables together. A restart must
-    # never see a directory reference without the settings that make it usable.
-    original = local.read_bytes() if local.is_file() else None
-    with tempfile.TemporaryDirectory(prefix=".studio-config-", dir=cfg.root) as directory:
-        draft = Path(directory) / local.name
-        if original is not None:
-            draft.write_bytes(original)
-        for name, engine, env in reused:
-            write_local_dir(draft, name, engine)
-            current = cfg.component_env(name)
-            for key in WINDOWS_MODEL_ENV.get(name, ()):
-                if key in env and key not in current:
-                    write_local_env(draft, name, key, env[key])
-        if mv_python is not None:
-            write_local_value(draft, "[mv]", "tools_python", mv_python)
-        if (local.read_bytes() if local.is_file() else None) != original:
-            raise RuntimeError("studio.local.toml changed during startup. Run the launcher again.")
-        os.replace(draft, local)
-    for name, engine, _ in reused:
-        say(f"[{name}] 既存の環境・モデルを参照します: {engine}")
-    if mv_python is not None:
-        say(f"[mvtools] 既存の音声処理環境を参照します: {mv_python}")
-    return load_settings(cfg.root)
-
-
-def show_launcher_models(cfg: Settings, enabled: list) -> None:
-    missing = missing_launcher_models(cfg, enabled, want_ref=False)
-    if "h3" in enabled:
-        reference = h3cache.ref_cache_state(cfg)
-        if reference["needed"] and not reference["ready"]:
-            missing.append("h3 の参照用キャッシュ")
-    if missing:
-        say("未準備のモデル: " + ", ".join(missing))
-
-
 # ---- AivisSpeech 配布版 ----
 
 def aivis_url(plat: str = None) -> str:
@@ -808,65 +674,37 @@ def extract_7z(archive: Path, dest: Path) -> None:
 
 
 def download(url: str, dest: Path) -> None:
-    """Stream a download and resume its partial file when the server supports ranges."""
+    """url を dest へ(メモリに載せず、進み具合を表示しながら)取得する。"""
     import httpx
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
-    offset = tmp.stat().st_size if tmp.is_file() else 0
-    headers = {"Accept-Encoding": "identity"}
-    if offset:
-        headers["Range"] = f"bytes={offset}-"
     last = time.monotonic()
-    with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=httpx.Timeout(60.0, read=300.0)) as r:
-        if offset and r.status_code == 416 and r.headers.get("Content-Range") == f"bytes */{offset}":
-            tmp.replace(dest)
-            return
+    with httpx.stream("GET", url, follow_redirects=True, timeout=httpx.Timeout(60.0, read=300.0)) as r:
         r.raise_for_status()
-        if r.status_code == 206:
-            span = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", r.headers.get("Content-Range", ""))
-            if not span or int(span[1]) != offset:
-                raise RuntimeError("Unexpected download range. The partial file was preserved.")
-            total, mode = (int(span[3]) if span[3] != "*" else 0), "ab"
-        else:
-            offset = 0
-            total, mode = int(r.headers.get("content-length", 0)), "wb"
-        got = offset
-        with tmp.open(mode) as f:
+        total, got = int(r.headers.get("content-length", 0)), 0
+        with open(tmp, "wb") as f:
             for chunk in r.iter_bytes(1 << 20):
                 f.write(chunk)
                 got += len(chunk)
                 if time.monotonic() - last > 5:
                     last = time.monotonic()
                     say(f"  ... {got / 2**20:.0f}MB" + (f" / {total / 2**20:.0f}MB" if total else ""))
-        if total and got != total:
-            raise RuntimeError("Download size did not match the response. The partial file was preserved.")
     tmp.replace(dest)
 
 
-def archive_sha256(path: Path) -> str:
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
-
-
-def install_aivis(target: Path, plat: str = None, fetch: Callable = download, extract: Callable = extract_7z,
-                  *, expected_sha256: Optional[str] = None) -> Path:
+def install_aivis(target: Path, plat: str = None, fetch: Callable = download, extract: Callable = extract_7z) -> Path:
     """配布版をダウンロード・展開して target に置く。実行ファイルのパスを返す。"""
     import platform
     if platform.machine().lower() not in ("x86_64", "amd64"):
         raise RuntimeError("AivisSpeech の配布版は x64 の Windows / Linux だけです")
-    expected_sha256 = expected_sha256 or AIVIS_SHA256["windows" if is_win(plat) else "linux"]
     work = target.parent / "_download"
+    tmp = target.parent / (target.name + ".tmp")
+    for p in (work, tmp):
+        shutil.rmtree(p, ignore_errors=True)
     archive = work / aivis_url(plat).rsplit("/", 1)[1]
-    if archive.is_file() and archive_sha256(archive) != expected_sha256:
-        archive.unlink()
-    if not archive.is_file():
+    try:
         say(f"AivisSpeech Engine {AIVIS_VERSION} を取得しています(約 {'220' if is_win(plat) else '340'}MB)")
         fetch(aivis_url(plat), archive)
-        if archive_sha256(archive) != expected_sha256:
-            archive.unlink()
-            raise RuntimeError("AivisSpeech archive SHA-256 verification failed.")
-    with tempfile.TemporaryDirectory(prefix=f".{target.name}-extract-", dir=target.parent.resolve()) as staging:
-        tmp = Path(staging) / target.name
         say("展開しています")
         extract(archive, tmp)
         if normalize_aivis_layout(tmp, plat) is None:
@@ -874,11 +712,9 @@ def install_aivis(target: Path, plat: str = None, fetch: Callable = download, ex
         if target.is_dir():
             target.rmdir()                  # 空のフォルダだけ(decide_source が空でないものは弾いている)
         _rename_retry(tmp, target)
-    archive.unlink()
-    try:
-        work.rmdir()
-    except OSError:
-        pass  # Other downloads may share this directory.
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
     exe = find_aivis_exe(target, plat)
     assert exe is not None
     return exe
@@ -933,22 +769,14 @@ def run_step(step: Step, comp_dir: Path) -> bool:
 
 
 def git_clone(url: str, dest: Path) -> bool:
+    existed = dest.exists()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    parent = dest.parent.resolve()
-    if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
-        say(f"取り込み先が既に使われています: {dest}")
+    rc = subprocess.call(["git", "clone", url, str(dest)])
+    if rc != 0:
+        if not existed:
+            shutil.rmtree(dest, ignore_errors=True)         # 中途半端な clone を残さない(再実行で取り直せるように)
+        fail(f"git clone {url}", ["git", "clone", url, str(dest)], dest.parent, rc)
         return False
-    # A failed or interrupted Git operation never leaves a half-clone at the
-    # normal engine path. The next launch can safely retry the code download.
-    with tempfile.TemporaryDirectory(prefix=f".{dest.name}-clone-", dir=parent) as staging:
-        stage = Path(staging) / dest.name
-        rc = subprocess.call(["git", "clone", url, str(stage)])
-        if rc != 0:
-            fail(f"git clone {url}", ["git", "clone", url, str(dest)], parent, rc)
-            return False
-        if dest.is_dir():
-            dest.rmdir()  # Only an empty directory may be replaced.
-        stage.rename(dest)
     return True
 
 
@@ -1155,8 +983,6 @@ def parse_args(argv: list = None) -> argparse.Namespace:
     p.add_argument("--llm", action="store_true", help="同梱 LLM(llama-server と GGUF、約 5GB。画像・音声を読む投影ファイル 約 0.56GB を含む)も先に取得する")
     p.add_argument("--no-mv", action="store_true", help="MV の音声処理の道具(Demucs + librosa + CPU 版 torch、約 1.3GB。既定で入れる)を入れない")
     p.add_argument("--mv", action="store_true", help="以前の名残(道具は既定で入れるので、何も変わらない)")
-    p.add_argument("--windows-launcher", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--windows-launcher-manual", action="store_true", help=argparse.SUPPRESS)
     return p.parse_args(argv)
 
 
@@ -1172,27 +998,10 @@ def main(argv: list = None) -> int:
         cfg.components_dir = args.components_dir
         say(f"エンジンの取り込み先: {cfg.component_dir('h3').parent}(この場所を使い続けるなら studio.local.toml に components_dir = '...' を書いてください)")
     enabled = [n for n in ORDER if n in cfg.component_names()]
-    manual_setup = cfg.root / ".venv" / "explicit-setup"
     selected, want_mv, bad = parse_only(args.only, enabled, args.no_mv)
     if bad:
         say(f"--only に使えない名前があります: {', '.join(bad)}(使えるのは {', '.join(enabled + [MV_NAME])})")
         return 2
-    if args.windows_launcher:
-        from studio import mv_audio
-
-        if manual_setup.is_file():
-            show_launcher_models(cfg, enabled)
-            return 0
-        cfg = reuse_launcher_components(cfg, enabled)
-        missing_models = [] if args.no_models else missing_launcher_models(cfg, enabled, not args.no_ref)
-        selected = [name for name in enabled if not launcher_component_status(cfg, name)[0] or name in missing_models]
-        want_mv = not mv_audio.tools_available(cfg)
-        if missing_models:
-            say("初回起動で準備するモデル: " + ", ".join(missing_models))
-            say("既存のモデルは参照し、足りない分だけ公式の手順で用意します。取得には数時間かかる場合があります。")
-        if not selected and not want_mv:
-            show_launcher_models(cfg, enabled)
-            return 0
     models = not args.no_models
     say(f"対象のエンジン: {', '.join(selected + ([MV_NAME] if want_mv else []))}" + ("   [環境だけ。モデルは取得しません]" if not models else ""))
 
@@ -1215,25 +1024,20 @@ def main(argv: list = None) -> int:
             src = decide_source(name, cfg, Path.home(), args.clone_anyway)
             if src.action == "home":
                 say(f"[{name}] 既に入れてある {COMPS[name].label} が見つかりました: {src.path}")
-                if not args.windows_launcher and ask_yes(f"  これを使いますか?(studio.local.toml に場所を書きます。取り込みもモデル取得もしません)"):
+                if ask_yes(f"  これを使いますか?(studio.local.toml に場所を書きます。取り込みもモデル取得もしません)"):
                     write_local_dir(Path(cfg.root) / "studio.local.toml", name, src.path)
                     src = Source("existing", src.path, f"既存を使います: {src.path}(studio.local.toml に書きました)", False)
             sources[name] = src
-            if args.windows_launcher and models and src.action == "existing":
-                say(f"[{name}] 既存のエンジンを使い、不足するモデルを確認します: {src.path}")
-            else:
-                say(f"[{name}] {src.message}")
+            say(f"[{name}] {src.message}")
             if name == "h3" and src.action == "existing" and models:
-                h3_build = plan_existing_h3(src.path, want_ref=not args.no_ref, env=h3cache.engine_env(cfg),
-                                            **({"automatic": True} if args.windows_launcher else {}))
+                h3_build = plan_existing_h3(src.path, want_ref=not args.no_ref, env=h3cache.engine_env(cfg))
             if name == "h3image" and models and src.action in ("existing", "present", "clone"):
                 h3_src = sources.get("h3")
                 h3_dir = h3_src.path if h3_src is not None and h3_src.action in ("existing", "present") else cfg.component_dir("h3")
                 img_env = share_h3_te(cfg, h3_dir, src.path, Path(cfg.root) / "studio.local.toml")
             if name == "h3image" and src.action == "existing" and models:
                 img_build = plan_existing_h3image(src.path, env=h3imgcache.engine_env(cfg),
-                                                  extra_env={**cfg.component_env("h3image"), **img_env},
-                                                  **({"automatic": True} if args.windows_launcher else {}))
+                                                  extra_env={**cfg.component_env("h3image"), **img_env})
             if src.action == "clone":
                 if not git_clone(COMPS[name].url, src.path):
                     return 1
@@ -1247,8 +1051,6 @@ def main(argv: list = None) -> int:
 
         # 2. 環境とモデル
         todo = [n for n in selected if sources[n].run_setup and COMPS[n].url]
-        if args.windows_launcher and models and "ace" in selected and sources["ace"].action == "existing":
-            todo.append("ace")
         if todo or h3_build is not None or img_build is not None:
             say("\n== 環境とモデルの準備 ==")
             if any(n in ("h3image", "ace") for n in todo):
@@ -1274,7 +1076,7 @@ def main(argv: list = None) -> int:
             say("  ※ 量子化キャッシュを作ります。数時間かかります(止めても、できあがったキャッシュは次に飛ばします。作りかけの分は最初から作り直します)")
             if not run_step(h3_build, sources["h3"].path):
                 return 1
-        if not args.windows_launcher and "h3" in sources and models and sources["h3"].action in ("existing", "present", "clone"):
+        if "h3" in sources and models and sources["h3"].action in ("existing", "present", "clone"):
             sweep_h3_leftovers(sources["h3"].path, cfg)
 
         if img_build is not None:
@@ -1294,22 +1096,7 @@ def main(argv: list = None) -> int:
         return 130
 
     print_summary(cfg, selected, mv_ok)
-    if args.windows_launcher:
-        current = load_settings(cfg.root)
-        show_launcher_models(current, enabled)
-        missing_runtime = [name for name in enabled if not launcher_component_status(current, name)[0]]
-        if missing_runtime:
-            say("起動前に確認が必要な環境: " + ", ".join(missing_runtime))
-            return 1
-        if models:
-            remaining_models = missing_launcher_models(current, enabled, not args.no_ref)
-            if remaining_models:
-                say("初回起動に必要なモデルを準備できませんでした: " + ", ".join(remaining_models))
-                return 1
-    else:
-        if args.windows_launcher_manual:
-            manual_setup.touch()
-        offer_shortcut(Path(cfg.root))
+    offer_shortcut(Path(cfg.root))
     return 0
 
 
