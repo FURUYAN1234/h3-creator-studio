@@ -675,6 +675,42 @@ EN = {
     "assets の {} 件目": "assets item {0}",
     "id が重なっています": "Duplicate id",
     "{} をギャラリーにコピーできません: {}": "Cannot copy {0} to the Gallery: {1}",
+
+    # ---- Meta Muse / MV provider selection ----
+    "Muse API が接続されていません。管理画面で認証するか、H3のみを選んでください":
+        "Muse API is not connected. Authenticate in the manager, or choose H3 only",
+    "Muse に送っています": "Sending to Muse",
+    "{}: Muse に送っています": "{0}: Sending to Muse",
+    "Muse用の参照動画サイズを解決できません: {}": "Could not resolve the reference video size for Muse: {0}",
+    "Muse未接続のためH3確認版を採用しています": "Muse is not connected; using the H3 review version",
+    "{}: Muse未接続のためH3確認版を採用しています": "{0}: Muse is not connected; using the H3 review version",
+    "Muse未接続": "Muse not connected",
+    "720pからアップスケールしています": "Upscaling from 720p",
+    "{}: 720pからアップスケールしています": "{0}: Upscaling from 720p",
+    "720pのまま尺と寸法を整えています(アップスケーラー未設定)":
+        "Keeping 720p while fitting the duration and dimensions (no upscaler configured)",
+    "{}: 720pのまま尺と寸法を整えています(アップスケーラー未設定)":
+        "{0}: Keeping 720p while fitting the duration and dimensions (no upscaler configured)",
+    "Museの音声を保持しています": "Keeping Muse audio",
+    "Muse API キーを入力してください": "Enter a Muse API key",
+    "Muse API キーが空です": "The Muse API key is empty",
+    "Muse API が接続されていません": "Muse API is not connected",
+    "Museのプロンプトを入力してください": "Enter a Muse prompt",
+    "Muse はこの画角に対応していません: {}": "Muse does not support this aspect: {0}",
+    "Museの長さは {}〜{} 秒です": "Muse duration must be between {0} and {1} seconds",
+    "動画生成は {} のいずれかです": "Video generation must be one of {0}",
+    "音声の担当は {} のいずれかです": "Audio provider must be one of {0}",
+    "アップスケールは {} のいずれかです": "Upscaling must be one of {0}",
+    "Muse は {} に対応していません。H3のみか、Muse対応の画角(16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9)を選んでください":
+        "Muse does not support {0}. Choose H3 only or a Muse aspect (16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9)",
+    "Museの720pを高解像度化するアップスケーラーが未設定です([muse] upscaler_command)":
+        "No upscaler is configured for enlarging Muse's 720p output ([muse] upscaler_command)",
+    "アップスケーラーの設定が不正です: {{input}} {{output}} {{width}} {{height}} を使ってください":
+        "Invalid upscaler configuration: use {{input}}, {{output}}, {{width}} and {{height}}",
+    "アップスケーラーが失敗しました(exit={})": "The upscaler failed (exit={0})",
+    "AnimeSharp系アップスケーラーが未設定です。管理者設定の [muse] upscaler_command を確認してください":
+        "No AnimeSharp-family upscaler is configured. Check [muse] upscaler_command in the administrator settings",
+    "音声なしで仕上げています": "Finishing without audio",
 }
 
 # 型に当てはめる表: (正規表現, 英文)。決まった文字の多い型から試す(「{}の指定が…」より「境目 {} の指定が…」を先に)
