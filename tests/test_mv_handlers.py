@@ -764,9 +764,9 @@ class SceneTest(HandlerBase):
         self.assertEqual(frames, 168)
         self.assertEqual(argv[argv.index("-frames:v") + 1], "168")
         vf = argv[argv.index("-vf") + 1]
-        self.assertTrue(vf.startswith("scale=448:768:flags=lanczos,tpad=stop_mode=clone:stop_duration="), vf)
-        pad = float(re.search(r"stop_duration=([\d.]+)", vf).group(1))
-        self.assertAlmostEqual(pad, max(0.0, 168 / 24 - 141 / 24) + 0.25, places=3)          # H3 の返した長さ(141 コマ)に足りない分
+        self.assertTrue(vf.startswith("scale=448:768:flags=lanczos,setpts="), vf)
+        self.assertIn("minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1", vf)
+        self.assertNotIn("tpad", vf)
         self.assertIn("-an", argv)
         self.assertEqual(argv[-1], str(mv_audio._part(dst)))
         self.assertFalse((self.work() / "scene_003_raw.mp4").exists())       # 生の動画は消す
@@ -793,7 +793,8 @@ class SceneTest(HandlerBase):
         self.h3.result.pop("duration_s")
         await mvh.run_scene(self.job("mv.scene", scene=1), self.ctx())
         vf = spy.calls[0][0][spy.calls[0][0].index("-vf") + 1]
-        self.assertIn("stop_duration=1.000", vf)
+        self.assertNotIn("tpad", vf)
+        self.assertNotIn("stop_duration", vf)
 
     async def test_without_a_seed_h3_chooses_and_the_result_is_recorded(self):
         FfmpegSpy().patch(self)

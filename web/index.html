@@ -29,6 +29,17 @@
 </header>
 <div id="warning" class="warning" hidden></div>
 
+<section class="panel muse-panel" id="muse-panel">
+  <h2 data-i18n>Muse Video 2</h2>
+  <div class="inline muse-auth">
+    <input id="muse-key" type="password" autocomplete="off" placeholder="Meta APIキー(この画面のメモリだけ)" data-i18n-placeholder>
+    <button id="muse-connect" class="mini" type="button" data-i18n>接続</button>
+    <button id="muse-clear" class="mini" type="button" data-i18n>切断</button>
+    <span id="muse-status" class="note" data-i18n>未接続</span>
+  </div>
+  <div class="note" data-i18n>動画はMuseの720pを受け取り、設定されたアップスケーラーがある場合だけ高解像度化します。キーは保存しません。</div>
+</section>
+
 <section class="panel" id="parts">
   <h2 id="parts-head" role="button" tabindex="0" aria-expanded="true"><span class="caret">▾</span> <span data-i18n>エンジン</span> <span id="parts-summary" class="summary"></span></h2>
   <div id="parts-body">
@@ -315,6 +326,16 @@
         <label><span class="fl" data-i18n>シーンの最短(秒)</span><input id="mv-min" type="number" min="5" max="10" step="0.5" value="5"></label>
         <label><span class="fl" data-i18n>シーンの最長(秒)</span><input id="mv-max" type="number" min="5" max="10" step="0.5" value="10"></label>
       </div>
+      <div class="fld two">
+        <label><span class="fl" data-i18n>動画生成の担当</span><select id="mv-provider">
+          <option value="auto" data-i18n>自動(Muse認証時はMuse)</option><option value="h3" data-i18n>MiniMax H3のみ</option>
+          <option value="muse" data-i18n>Museのみ</option><option value="h3_then_muse" data-i18n>H3確認版からMuseで再生成</option></select></label>
+        <label><span class="fl" data-i18n>音声の担当</span><select id="mv-audio-provider">
+          <option value="auto" data-i18n>自動</option><option value="muse" data-i18n>Museの歌・声・BGM</option>
+          <option value="source" data-i18n>元の歌・BGM</option><option value="none" data-i18n>なし</option></select></label>
+      </div>
+      <label class="fld"><span class="fl" data-i18n>720pアップスケール</span><select id="mv-upscale">
+        <option value="auto" data-i18n>設定済みなら使う</option><option value="animesharp" data-i18n>AnimeSharp系を必須にする</option><option value="none" data-i18n>使わない</option></select></label>
       <div class="fld"><span class="fl" data-i18n>シード</span>
         <div class="inline"><input id="mv-seed" type="number" min="0" placeholder="例: 12345" data-i18n-placeholder disabled>
           <label class="chk"><input id="mv-random" type="checkbox" checked><span data-i18n>ランダム</span></label></div></div>
@@ -382,6 +403,16 @@
       <label class="fld"><span class="fl"><span data-i18n>最終の音声</span> <small data-i18n>(結合し直すときに変えられます)</small></span>
         <select id="sh-final" title="自動: セリフがあれば読み上げ(曲は BGM)、曲だけなら曲、どちらも無ければ H3 が作った音。音声なし: 映像だけの MP4(他のツールで音を付ける人向け)" data-i18n-title>
           <option value="auto" data-i18n>自動</option><option value="none" data-i18n>音声なし(映像だけ)</option></select></label>
+      <div class="fld two">
+        <label><span class="fl" data-i18n>動画生成の担当</span><select id="sh-provider">
+          <option value="auto" data-i18n>自動(Muse認証時はMuse)</option><option value="h3" data-i18n>MiniMax H3のみ</option>
+          <option value="muse" data-i18n>Museのみ</option><option value="h3_then_muse" data-i18n>H3確認版からMuseで再生成</option></select></label>
+        <label><span class="fl" data-i18n>音声の担当</span><select id="sh-audio-provider">
+          <option value="auto" data-i18n>自動</option><option value="muse" data-i18n>Museの歌・声・BGM</option>
+          <option value="source" data-i18n>既存の声・曲・BGM</option><option value="none" data-i18n>なし</option></select></label>
+      </div>
+      <label class="fld"><span class="fl" data-i18n>720pアップスケール</span><select id="sh-upscale">
+        <option value="auto" data-i18n>設定済みなら使う</option><option value="animesharp" data-i18n>AnimeSharp系を必須にする</option><option value="none" data-i18n>使わない</option></select></label>
       <div class="fld"><span class="fl" data-i18n>シード</span>
         <div class="inline"><input id="sh-seed" type="number" min="0" placeholder="例: 12345" data-i18n-placeholder disabled>
           <label class="chk"><input id="sh-random" type="checkbox" checked><span data-i18n>ランダム</span></label></div></div>

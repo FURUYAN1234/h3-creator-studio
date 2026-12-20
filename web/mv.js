@@ -273,7 +273,8 @@
       const js = await api("/api/mv", "POST", { song_id: song.id, image_id: image.id, character: mvp("char").value.trim(), concept: mvp("concept").value.trim(),
         aspect: mvp("aspect").value, quality: mvp("quality").value, width: customSize() ? +mvp("cw").value : null, height: customSize() ? +mvp("ch").value : null,
         min_s: min, max_s: max, seed, background_text: mvp("bgtext").value, style: mvp("style").value,
-        lipsync: mvp("lipsync").value !== "false" });
+        lipsync: mvp("lipsync").value !== "false", video_provider: mvp("provider").value,
+        audio_provider: mvp("audio-provider").value, upscale: mvp("upscale").value });
       await select(js.id);
     } catch (e) {
       showMsg(t("MV を始められませんでした: {err}", { err: e.message || e }));
@@ -293,6 +294,7 @@
     return { character: typed(mvp("char")), concept: typed(mvp("concept")), aspect: mvp("aspect").value, quality: mvp("quality").value,
       ...(customSize() ? { width: +mvp("cw").value, height: +mvp("ch").value } : {}),
       min_s: +mvp("min").value, max_s: +mvp("max").value, seed: presetGetSeed(mvp("seed"), mvp("random")), background_text: mvp("bgtext").value,
+      video_provider: mvp("provider").value, audio_provider: mvp("audio-provider").value, upscale: mvp("upscale").value,
       style: mvp("style").value, lipsync: mvp("lipsync").value !== "false" };
   }
 

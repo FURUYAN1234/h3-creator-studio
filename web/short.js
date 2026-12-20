@@ -366,7 +366,8 @@
         images: images.map((r) => ({ id: r.item.id, role: r.role, description: "" })), length_s: tl === "free" ? length : null,
         character: person() ? sh("char").value.trim() : "", aspect: sh("aspect").value, quality: sh("quality").value,
         width: customSize() ? +sh("cw").value : null, height: customSize() ? +sh("ch").value : null, min_s: min, max_s: max, seed,
-        background_text: sh("bgtext").value, style: sh("style").value, final_audio: sh("final").value, subtitles: sh("subs").checked });
+        background_text: sh("bgtext").value, style: sh("style").value, final_audio: sh("final").value, subtitles: sh("subs").checked,
+        video_provider: sh("provider").value, audio_provider: sh("audio-provider").value, upscale: sh("upscale").value });
       await select(js.id);
     } catch (e) {
       showMsg(t("ショート動画を始められませんでした: {error}", { error: e.message || e }));
@@ -384,7 +385,7 @@
       min_s: +sh("min").value, max_s: +sh("max").value,
       seed: presetGetSeed(sh("seed"), sh("random")), background_text: sh("bgtext").value, style: sh("style").value, final_audio: sh("final").value,
       length_s: +sh("length").value >= LENGTH_MIN && +sh("length").value <= LENGTH_MAX ? +sh("length").value : 60, speaker_id: sh("speaker").value === "" ? null : +sh("speaker").value,
-      subtitles: sh("subs").checked };
+      subtitles: sh("subs").checked, video_provider: sh("provider").value, audio_provider: sh("audio-provider").value, upscale: sh("upscale").value };
   }
 
   // 書かれている項目だけ反映する(知らない項目は無視)。選べない値は入れず、そのままにした項目として知らせる

@@ -760,7 +760,9 @@ class SceneTest(HandlerBase):
         self.setup_scenes("music", refs={})
         await sh.run_scene(self.job("short.scene", scene=2), self.ctx())            # 6 秒 = 144 コマ。H3 が 5 秒しか返さない
         vf = self.clip_args()[self.clip_args().index("-vf") + 1]
-        self.assertIn("tpad=stop_mode=clone:stop_duration=1.250", vf)
+        self.assertIn("setpts=", vf)
+        self.assertIn("minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1", vf)
+        self.assertNotIn("tpad=stop_mode=clone", vf)
 
     async def test_invalid_state_fails_in_japanese(self):
         self.setup_scenes("speech", refs={1: [0]})

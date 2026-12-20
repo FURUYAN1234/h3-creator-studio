@@ -202,6 +202,31 @@ function toggleParts() { partsTouched = true; partsCollapsed = !partsCollapsed; 
 $("parts-head").addEventListener("click", toggleParts);
 $("parts-head").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleParts(); } });
 
+// Muse API はキーを保存しない。入力欄は送信直後に空にし、状態は configured だけ表示する。
+async function refreshMuseStatus() {
+  try {
+    const s = await fetch("/api/muse/status", { headers: langHeaders() }).then((r) => r.json());
+    const node = $("muse-status");
+    node.textContent = s.configured ? t("接続済み(Muse Video 2 / 720p)") : t("未接続");
+    node.classList.toggle("ok", !!s.configured);
+  } catch (e) { $("muse-status").textContent = t("接続状態を確認できません"); }
+}
+$("muse-connect").addEventListener("click", async () => {
+  const key = $("muse-key").value;
+  if (!key.trim()) { $("muse-status").textContent = t("APIキーを入力してください"); return; }
+  try {
+    const r = await fetch("/api/muse/auth", { method: "POST", headers: { ...langHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ api_key: key }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    $("muse-key").value = "";
+    await refreshMuseStatus();
+  } catch (e) { $("muse-key").value = ""; $("muse-status").textContent = t("Muse接続に失敗しました: {error}", { error: e.message || e }); }
+});
+$("muse-clear").addEventListener("click", async () => {
+  await fetch("/api/muse/auth", { method: "DELETE", headers: langHeaders() });
+  refreshMuseStatus();
+});
+refreshMuseStatus();
+
 async function poll() {
   clearTimeout(timer);
   let busy = false;

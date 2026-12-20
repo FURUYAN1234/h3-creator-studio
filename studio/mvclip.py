@@ -1,7 +1,7 @@
 # Ported from Minimax-H3-lipsync-mv (Apache-2.0, Copyright 2026 YUZUKI): app/services/audio.py の quantize_scene_plan、
 # app/pipeline.py のシーンごとの seed の決め方、app/services/h3.py の finish_scene(クリップを尺・寸法・コーデックにそろえる ffmpeg)と
 # concatenate_and_mux(つないで元の曲に差し替える ffmpeg)。modified: ffmpeg は呼ばず引数を組み立てるだけにした(実行は
-# studio/handlers/mv.py)。H3 は長さを自分の格子に丸めるので、短いクリップは最後のコマを複製して足し(tpad)、-frames:v で正確な枚数に切る。
+# studio/handlers/mv.py)。H3 は長さを自分の格子に丸めるので、短いクリップは時間軸を伸ばして動きを保ち、-frames:v で正確な枚数に切る。
 # SPDX-License-Identifier: Apache-2.0
 """MV のクリップ作りのエンジン: シーン計画のフレーム格子への量子化、シーンごとの seed、ffmpeg の引数(クリップの整形・結合・曲の差し替え)。
 
@@ -14,8 +14,7 @@ from typing import Optional
 
 FPS = 24                      # H3 の出力もこの fps
 SEED_STEP, SEED_MOD = 7919, 2_147_483_647
-PAD_MARGIN_S = 0.25           # 足りない分に上乗せする余白(秒)。コンテナの長さの丸めで 1 コマ足りなくならないように
-PAD_UNKNOWN_S = 1.0           # H3 の返した長さが分からないときの足し代(H3 の格子は 17 コマ = 0.71 秒おきなので、これで足りる)
+PAD_MARGIN_S = 0.0            # 最終フレームの停止を作らない。長さは setpts と -frames:v でそろえる
 
 
 def quantize_scene_plan(scenes: list, fps: int = FPS) -> list:
@@ -41,23 +40,29 @@ def scene_seed(seed_base: int, index: int) -> int:
 
 
 def pad_seconds(frames: int, raw_s: Optional[float], fps: int = FPS) -> float:
-    """H3 のクリップ(raw_s 秒)を frames コマにするために、最後のコマを複製して足す秒数。長すぎても足す(余分は -frames:v が切る)。"""
+    """旧API互換の不足秒数。現在は停止フレームを作らず、finish_args が時間軸を伸ばす。"""
     if raw_s is None:
-        return PAD_UNKNOWN_S
+        return 0.0
     return max(0.0, frames / fps - float(raw_s)) + PAD_MARGIN_S
 
 
 AUDIO_RATE = 48000            # 音声を残すクリップ(keep_audio)の標準。どのクリップも同じ設定にして、-c copy でつなげるようにする
 
 
-def finish_args(exe: str, raw, tmp, frames: int, width: int, height: int, fps: int = FPS, pad_s: float = 0.0, keep_audio: bool = False) -> list:
+def finish_args(exe: str, raw, tmp, frames: int, width: int, height: int, fps: int = FPS, pad_s: float = 0.0,
+                keep_audio: bool = False, raw_s: Optional[float] = None) -> list:
     """H3 のクリップ raw を、ちょうど frames コマ・width×height・yuv420p の H.264(crf 18)にする。音声は既定では捨てる(-an)。
-    pad_s > 0 なら、最後のコマを pad_s 秒ぶん複製して足してから切る(H3 が丸めて短く返したとき)。
+    H3 が丸めて短く返したときは、最後のコマを複製せず、時間軸を伸長して minterpolate で不足区間を動き補間する。
     keep_audio なら、H3 の音声を AAC(48kHz ステレオ)で残し、映像と同じ長さ(frames / fps 秒)にそろえる(短ければ無音で足し、長ければ切る)。
     ショート動画の「どちらも無し」(H3 が環境音・効果音を作る)が使う。"""
     vf = f"scale={width}:{height}:flags=lanczos"
-    if pad_s > 0:
-        vf += f",tpad=stop_mode=clone:stop_duration={pad_s:.3f}"
+    target_s = max(1, int(frames)) / fps
+    if raw_s is not None and float(raw_s) > 0 and float(raw_s) < target_s:
+        # -frames:v だけでは短い入力の不足フレームを作れず、終端が途中で止まる。
+        # 2フレーム分の余裕を持たせて時刻を伸ばし、MCI補間で最後まで動きを生成する。
+        stretch = (target_s + 2.0 / fps) / float(raw_s)
+        vf += (f",setpts={stretch:.8f}*PTS"
+               f",minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
     argv = [exe, "-y", "-v", "error", "-i", str(raw)]
     if keep_audio:
         length = max(1, int(frames)) / fps

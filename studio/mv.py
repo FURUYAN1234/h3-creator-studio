@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import mvscript
+from . import muse
 from .jobs import TERMINAL
 from .styles import check_style
 
@@ -61,7 +62,29 @@ RESTART_MESSAGE = "管理役の再起動で一時停止しました"
 # 全体の進みの重み(シーンの生成が、ほぼ全部)。シーンは尺に比例して分ける
 WEIGHT_ANALYZE, WEIGHT_SCRIPT, WEIGHT_SCENES, WEIGHT_ASSEMBLE = 0.04, 0.03, 0.90, 0.03
 INPUT_KEYS = ("song_id", "image_id", "character", "concept", "aspect", "quality", "width", "height", "min_s", "max_s", "seed",
-              "background_text", "lipsync", "style")
+              "background_text", "lipsync", "style", "video_provider", "audio_provider", "upscale")
+VIDEO_PROVIDERS = ("auto", "h3", "muse", "h3_then_muse")
+AUDIO_PROVIDERS = ("auto", "muse", "source", "none")
+UPSCALE_MODES = ("auto", "none", "animesharp")
+
+
+def provider_for(params: dict, muse_configured: bool = False) -> str:
+    """明示指定を優先し、auto だけ認証状態で決める。失敗時に黙って別プロバイダへ落とさない。"""
+    requested = str(params.get("video_provider") or "auto")
+    if requested not in VIDEO_PROVIDERS:
+        raise ValueError("動画生成は " + " / ".join(VIDEO_PROVIDERS) + " のいずれかです")
+    if requested != "auto":
+        return requested
+    # Muse は対応比率だけ自動選択し、4:5・5:4・custom は既存の H3 に任せる。
+    # 明示的な muse / h3_then_muse は resolve_format で早期に拒否する。
+    return "muse" if muse_configured and str(params.get("aspect") or "16:9") in muse.SUPPORTED_RATIOS else "h3"
+
+
+def audio_for(params: dict, effective_provider: str) -> str:
+    requested = str(params.get("audio_provider") or "auto")
+    if requested not in AUDIO_PROVIDERS:
+        raise ValueError("音声の担当は " + " / ".join(AUDIO_PROVIDERS) + " のいずれかです")
+    return "muse" if requested == "auto" and effective_provider in ("muse", "h3_then_muse") else "source" if requested == "auto" else requested
 
 
 # ---- 作業フォルダ・ファイル名 ----
@@ -178,12 +201,24 @@ def resolve_format(params: dict) -> dict:
     if background_text not in ("auto", "large", "none"):
         raise ValueError("background_text は auto / large / none のいずれかです")
     style = check_style(params.get("style"))            # 画風(none なら足さない。演出を書く LLM と最終のプロンプトに入る)
+    video_provider = str(params.get("video_provider") or "auto")
+    if video_provider not in VIDEO_PROVIDERS:
+        raise ValueError("動画生成は " + " / ".join(VIDEO_PROVIDERS) + " のいずれかです")
+    audio_provider = str(params.get("audio_provider") or "auto")
+    if audio_provider not in AUDIO_PROVIDERS:
+        raise ValueError("音声の担当は " + " / ".join(AUDIO_PROVIDERS) + " のいずれかです")
+    upscale = str(params.get("upscale") or "auto")
+    if upscale not in UPSCALE_MODES:
+        raise ValueError("アップスケールは " + " / ".join(UPSCALE_MODES) + " のいずれかです")
+    if video_provider in ("muse", "h3_then_muse") and aspect not in muse.SUPPORTED_RATIOS:
+        raise ValueError(f"Muse は {aspect} に対応していません。H3のみか、Muse対応の画角(16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9)を選んでください")
     if aspect == CUSTOM:
         width, height = (_custom_side(params.get(k), label) for k, label in (("width", "幅"), ("height", "高さ")))
     else:
         width, height = SIZES[aspect][quality]
     return {"aspect": aspect, "quality": quality, "width": width, "height": height, "min_s": min_s, "max_s": max_s, "seed": seed,
-            "background_text": background_text, "style": style}
+            "background_text": background_text, "style": style, "video_provider": video_provider,
+            "audio_provider": audio_provider, "upscale": upscale}
 
 
 def is_edit_params(params) -> bool:

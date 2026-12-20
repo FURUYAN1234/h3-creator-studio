@@ -54,16 +54,16 @@ class SeedAndPadTest(unittest.TestCase):
         self.assertNotEqual(C.scene_seed(5, 1), C.scene_seed(6, 1))
 
     def test_pad_seconds(self):
-        self.assertAlmostEqual(C.pad_seconds(150, 141 / 24), 9 / 24 + 0.25)         # 短い: 足りない分 + 余白
-        self.assertAlmostEqual(C.pad_seconds(130, 141 / 24), 0.25)                  # 長い: 余白だけ(余りは -frames:v が切る)
-        self.assertEqual(C.pad_seconds(130, None), C.PAD_UNKNOWN_S)                 # H3 の長さが分からない
+        self.assertAlmostEqual(C.pad_seconds(150, 141 / 24), 9 / 24)                # 短い: 尺補正の判断材料だけを返す
+        self.assertEqual(C.pad_seconds(130, 141 / 24), 0.0)                        # 長い: 余りは -frames:v が切る
+        self.assertEqual(C.pad_seconds(130, None), 0.0)                             # 不明でも停止フレームを複製しない
 
 
 class ArgvTest(unittest.TestCase):
     def test_finish_args_exact(self):
         argv = C.finish_args("ffmpeg", "raw.mp4", "out.mp4.part", 201, 1024, 576, 24, 0.5)
         self.assertEqual(argv, ["ffmpeg", "-y", "-v", "error", "-i", "raw.mp4", "-an", "-frames:v", "201", "-r", "24",
-                                "-vf", "scale=1024:576:flags=lanczos,tpad=stop_mode=clone:stop_duration=0.500,format=yuv420p",
+                                "-vf", "scale=1024:576:flags=lanczos,format=yuv420p",
                                 "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-f", "mp4", "out.mp4.part"])
 
     def test_finish_args_without_pad_and_minimum_one_frame(self):
@@ -111,7 +111,7 @@ class ShortArgsTest(unittest.TestCase):
         self.assertEqual(keep[keep.index("-af") + 1], "apad=whole_dur=6.000")                         # 映像(144 コマ = 6 秒)の長さにそろえる
         self.assertEqual(keep[keep.index("-t") + 1], "6.000")
         self.assertEqual(keep[keep.index("-frames:v") + 1], "144")
-        self.assertIn("tpad=stop_mode=clone:stop_duration=0.500", keep[keep.index("-vf") + 1])
+        self.assertNotIn("tpad=stop_mode=clone", keep[keep.index("-vf") + 1])
         self.assertEqual(keep[-3:], ["-f", "mp4", "out.part"])
 
     def test_concat_args_keeps_the_audio_unless_asked(self):
@@ -167,13 +167,14 @@ class RealFfmpegTest(unittest.TestCase):
     def finish(self, frames, size=(96, 64), raw_s=141 / 24, name=None):
         out = self.root / (name or f"clip_{frames}.mp4")
         tmp = out.with_name(out.name + ".part")
-        argv = C.finish_args("ffmpeg", self.raw, tmp, frames, size[0], size[1], C.FPS, C.pad_seconds(frames, raw_s))
+        argv = C.finish_args("ffmpeg", self.raw, tmp, frames, size[0], size[1], C.FPS,
+                             C.pad_seconds(frames, raw_s), raw_s=raw_s)
         subprocess.run(argv, check=True, capture_output=True)
         tmp.replace(out)
         return out
 
     def test_clip_has_exactly_the_requested_number_of_frames(self):
-        for frames in (150, 141, 130, 24, 1):         # 足りない(最後のコマを複製して足す)/ ちょうど / 長すぎる(切る)
+        for frames in (150, 141, 130, 24, 1):         # 足りない(動き補間で足す)/ ちょうど / 長すぎる(切る)
             info = probe_video(self.finish(frames))
             self.assertEqual(info["frames"], frames, frames)
             self.assertEqual((info["fps"], info["codec"], info["pix_fmt"]), ("24/1", "h264", "yuv420p"))
@@ -184,8 +185,8 @@ class RealFfmpegTest(unittest.TestCase):
         self.assertTrue(has_audio(self.raw))
         self.assertFalse(has_audio(out))
 
-    def test_padding_clones_the_last_frame(self):
-        """足した分のコマは、最後のコマと同じ絵(止まる)。元の動きの中のコマとは違う絵。"""
+    def test_short_input_interpolates_motion_instead_of_freezing(self):
+        """短い入力の不足区間が最終フレームの複製にならず、動き補間される。"""
         from PIL import Image, ImageChops, ImageStat
         out = self.finish(150, name="pad.mp4")
 
@@ -197,9 +198,10 @@ class RealFfmpegTest(unittest.TestCase):
 
         def diff(a, b):
             return sum(ImageStat.Stat(ImageChops.difference(a, b)).mean)
-        last, padded_end, earlier = shot(140), shot(149), shot(120)       # 元の最後(141 コマ目)/ 足した最後 / 元の途中
-        self.assertLess(diff(last, padded_end), 3.0)
-        self.assertGreater(diff(last, earlier), 3 * diff(last, padded_end) + 1.0)
+        last, padded_end, earlier = shot(140), shot(149), shot(120)       # 元の最後(141 コマ目)/ 補間後の最後 / 元の途中
+        self.assertGreater(diff(last, padded_end), 1.0)
+        self.assertGreater(diff(last, earlier), 1.0)
+        self.assertGreater(diff(padded_end, earlier), 1.0)
 
     def test_concat_and_mux_gives_the_exact_total_and_the_song(self):
         frames = [150, 130, 141]
@@ -228,7 +230,9 @@ class RealFfmpegTest(unittest.TestCase):
         for frames in (150, 130):                                                     # H3 の 141 コマ(5.875 秒)より長い・短い
             out = self.root / f"keep_{frames}.mp4"
             tmp = out.with_name(out.name + ".part")
-            subprocess.run(C.finish_args("ffmpeg", self.raw, tmp, frames, 96, 64, C.FPS, C.pad_seconds(frames, 141 / 24), keep_audio=True), check=True, capture_output=True)
+            subprocess.run(C.finish_args("ffmpeg", self.raw, tmp, frames, 96, 64, C.FPS,
+                                        C.pad_seconds(frames, 141 / 24), keep_audio=True, raw_s=141 / 24),
+                           check=True, capture_output=True)
             tmp.replace(out)
             clips.append(out)
             self.assertEqual(probe_video(out)["frames"], frames)

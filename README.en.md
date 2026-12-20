@@ -3,7 +3,7 @@
 
 (The repository is still named `h3-creator-studio`.)
 
-**Latest: v1.1.0 (2026-11-27 JST)** — A prototype MCP server lets AI agents (Claude and others) drive the studio with plain-language instructions (optional; only people who use it install it from [agent/](agent/README.en.md)). Music videos vary the framing of intros and interludes, write each scene's direction in more detail following MiniMax's official guide, and let you retry a scene by editing only its direction. Fixes from contributors' PRs: the Edit tab could not open projects with two or more clips, and 20-24GB GPUs now use the 16gb video-engine profile. v1.0.0 (2026-11-26) was the first public release. [GitHub commits](https://github.com/animede/h3-creator-studio/commits/main).
+**Latest: v1.2.0 (2026-12-20 JST)** — Adds the optional Muse Video API route alongside MiniMax H3. Choose Muse-only, H3-only, or regenerate with Muse after reviewing the H3 version; assign vocals, speech, and BGM to the appropriate provider, and upscale Muse's 720p output when an upscaler is configured. Muse keys are kept in memory and Muse is preferred only when the user selects or enables it. The optional MCP server still lets AI agents (Claude and others) drive the studio with plain-language instructions. [GitHub repository](https://github.com/FURUYAN1234/h3-creator-studio).
 
 The UI language can be switched between **日本語 / English** next to the Help button at the top right (the choice is remembered in the browser; by default it follows the browser language). Progress, error and engine-status messages from the server follow the chosen language too (a few untranslated messages and the engines' own logs stay as they are).
 
@@ -15,7 +15,7 @@ A creative studio for everyone that brings the ideas of the author's earlier cre
 ## What it does
 
 - **Image**: generate from text, or edit with reference images (MiniMax-H3-Image)
-- **Video (with audio)**: from text / from first and last frames / from reference images, video and audio (MiniMax-H3). It can also make still images
+- **Video (with audio)**: MiniMax H3 plus the optional Muse Video API. Choose Muse-only, H3-only, or H3 review followed by Muse regeneration; assign vocals, speech and BGM separately, and upscale Muse's 720p output when configured
 - **Music**: songs with vocals or instrumentals, from a theme or genre. The bundled LLM writes the lyrics (ACE-Step)
 - **Text-to-speech**: turn text into a voice to use as audio material for videos (AivisSpeech)
 - **Music Video**: from one character image and one song, make a lip-sync music video or an image MV with no singing

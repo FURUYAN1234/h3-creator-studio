@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import angles, editclip, genres, h3cache, h3imgcache, i18n, mv_audio, mvinstall, presets, procman, samples, styles
+from . import angles, editclip, genres, h3cache, h3imgcache, i18n, mv, mv_audio, mvinstall, presets, procman, samples, styles, muse
 from .components import ComponentNotInstalled, all_specs
 from . import __version__
 from .config import REPO_ROOT, settings
@@ -73,9 +73,10 @@ async def lifespan(app: FastAPI):
     if stale:
         logging.getLogger("studio.main").info("作りかけのファイル(*.part)を %d 個消しました", stale)
     app.state.tts = Tts(sched, ledger, OUTPUTS_DIR)
+    app.state.muse = muse.MuseCredentialStore()
     app.state.llm = llm = Llm(settings)
     app.state.jobs = runner = JobRunner(Ctx(sched, ledger, OUTPUTS_DIR, llm=llm, tts=app.state.tts,
-                                                 free_cpu_engines=settings.free_cpu_engines), HANDLERS)
+                                                 free_cpu_engines=settings.free_cpu_engines, muse=app.state.muse), HANDLERS)
     app.state.mv = director = Director(runner, ledger, OUTPUTS_DIR)
     director.restore()       # 再起動で途切れた MV の制作は、一時停止にして残す
     app.state.short = short_director = ShortDirector(runner, ledger, OUTPUTS_DIR)
@@ -163,6 +164,66 @@ def api_config():
                        "installed": installed, "hint": hint, "uses_gpu": spec.uses_gpu}
     return {"host": settings.host, "port": settings.port, "repo_root": str(REPO_ROOT),
             "components_dir": settings.components_dir, "components": comps}
+
+
+class MuseAuthIn(BaseModel):
+    api_key: str = ""
+
+
+class MuseSmokeIn(BaseModel):
+    prompt: str = "A calm anime city at dawn, gentle camera movement, clear ending frame"
+    duration_s: float = 4.0
+    ratio: str = "16:9"
+
+
+@app.get("/api/muse/status")
+def api_muse_status():
+    """Muse の接続状態だけを返す。APIキーは返さない。"""
+    store = getattr(app.state, "muse", None)
+    return {"configured": bool(store and store.configured), "model": muse.MODEL,
+            "max_resolution": "720p", "supports_upscale": True}
+
+
+@app.post("/api/muse/auth")
+def api_muse_auth(body: MuseAuthIn):
+    if not str(body.api_key or "").strip():
+        raise HTTPException(400, "Muse API キーを入力してください")
+    app.state.muse.set(body.api_key)
+    return {"configured": True, "model": muse.MODEL}
+
+
+@app.delete("/api/muse/auth")
+def api_muse_auth_clear():
+    app.state.muse.clear()
+    return {"configured": False}
+
+
+@app.post("/api/muse/smoke")
+async def api_muse_smoke(body: MuseSmokeIn):
+    """接続済みMuseの短い実生成を検証する。キーは返さず、生成物だけをローカルに置く。"""
+    store = getattr(app.state, "muse", None)
+    key = store.get() if store is not None else None
+    if not key:
+        raise HTTPException(409, "Muse API が接続されていません")
+    prompt = str(body.prompt or "").strip()
+    if not prompt:
+        raise HTTPException(400, "Museのプロンプトを入力してください")
+    if body.ratio not in muse.SUPPORTED_RATIOS:
+        raise HTTPException(400, f"Muse はこの画角に対応していません: {body.ratio}")
+    if not muse.MIN_DURATION_S <= float(body.duration_s) <= muse.MAX_DURATION_S:
+        raise HTTPException(400, f"Museの長さは {muse.MIN_DURATION_S}〜{muse.MAX_DURATION_S} 秒です")
+    target_dir = OUTPUTS_DIR / "muse-smoke"
+    target = target_dir / f"muse_{uuid.uuid4().hex[:12]}.mp4"
+    payload = muse.build_payload(prompt, body.duration_s, body.ratio)
+    try:
+        result = await muse.MuseClient(key).create_and_download(payload, target)
+    except muse.MuseError as e:
+        raise HTTPException(502, str(e)) from e
+    rel = target.relative_to(OUTPUTS_DIR).as_posix()
+    return {"provider": "muse", "model": muse.MODEL, "video_id": result.get("id"),
+            "status": str(result.get("status") or result.get("state") or "completed"),
+            "duration_s": payload["duration"], "ratio": body.ratio,
+            "video_url": "/outputs/" + rel}
 
 
 # ---- ジョブ ----
@@ -445,6 +506,9 @@ class MvIn(BaseModel):
     background_text: str = "auto"  # 背景の文字の扱い: auto / large / none(画面には出さない)
     style: str = "none"            # 画風(studio/styles.py の id。none は足さない)
     lipsync: bool = True           # 歌わせる(リップシンク)か、歌わせない(イメージ MV。H3 に音声を渡さない)か
+    video_provider: str = "auto"   # auto / h3 / muse / h3_then_muse
+    audio_provider: str = "auto"   # auto / muse / source / none
+    upscale: str = "auto"          # auto / none / animesharp
 
 
 class MvRetryIn(BaseModel):
@@ -583,7 +647,10 @@ def api_mv_list(limit: int = 100):
 @app.post("/api/mv")
 async def api_mv_create(body: MvIn):
     with _mv_errors():
-        h3cache.check_ref_cache()       # MV のシーンは全部 Ref2VA。キャッシュが要るのに無ければ、曲の分離と演出に数分かける前に断る
+        muse_store = getattr(app.state, "muse", None)
+        effective = mv.provider_for(body.model_dump(), bool(getattr(muse_store, "configured", False)))
+        if effective in ("h3", "h3_then_muse"):
+            h3cache.check_ref_cache()   # Muse専用はH3参照キャッシュを要求しない
         return _mv_public(app.state.mv.create(body.model_dump()))
 
 
@@ -663,6 +730,9 @@ class ShortIn(BaseModel):
     final_audio: str = "auto"      # auto / none(映像だけ)
     subtitles: bool = False        # セリフのテロップ(字幕)を焼き込む(セリフがあるときだけ意味がある)
     character: str = ""            # 人物の説明(空なら、画像のプロンプト → 画像を見て作る)
+    video_provider: str = "auto"   # auto / h3 / muse / h3_then_muse
+    audio_provider: str = "auto"   # auto / muse / source / none
+    upscale: str = "auto"          # auto / none / animesharp
 
 
 class ShortReassembleIn(BaseModel):
@@ -698,7 +768,10 @@ def api_short_list(limit: int = 100):
 @app.post("/api/short")
 async def api_short_create(body: ShortIn):
     with _mv_errors():
-        if body.images:       # 参照画像があると、シーンを Ref2VA で作る(画像が無ければ、セリフがあっても画面の外の声なので T2VA だけ)
+        muse_store = getattr(app.state, "muse", None)
+        effective = mv.provider_for(body.model_dump(), bool(getattr(muse_store, "configured", False)))
+        if body.images and effective in ("h3", "h3_then_muse"):
+            # H3で参照画像を使う場合だけキャッシュを確認する。Muse専用はH3キャッシュ不要。
             h3cache.check_ref_cache()
         return _mv_public(app.state.short.create(body.model_dump()))
 

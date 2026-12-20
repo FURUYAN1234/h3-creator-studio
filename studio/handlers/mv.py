@@ -19,11 +19,13 @@ import re
 import time
 from pathlib import Path
 
-from .. import config, media, mv_audio, mvclip, mvdescribe, mvscript
+from .. import config, media, mv_audio, mvclip, mvdescribe, mvscript, upscale
 from ..jobs import Ctx, Handler, Job, JobCancelled, JobFailed
 from ..ledger import THUMB_WIDTH
 from ..llm import LlmError
 from ..mv import description_prompt as mv_description_prompt
+from ..mv import audio_for, provider_for
+from .. import muse
 from ..mv import make_scenes, scene_clip_name, scene_thumb_name, scene_vocals_name, work_dir
 from . import h3
 from .common import download
@@ -280,34 +282,122 @@ async def run_scene(job: Job, ctx: Ctx) -> None:
         data["vocal_lock"] = "true"
     else:
         # 歌わせない: 参照はキャラクター画像だけ。音声が無いと H3 は尺を決められないので、シーンの尺を seconds で送る(H3 が 17n+5 コマに丸めて短く
-        # 返した分は、下の tpad で足す)。H3 が作る音声は使わない(結合で曲に差し替える)ので mute
+        # 返した分は、下の終端補間で目標尺へそろえる。H3 が作る音声は使わない(結合で曲に差し替える)ので mute
         job.progress, job.message = 0.0, f"{tag}: 準備しています"
         files = await asyncio.to_thread(lambda: [h3._load_file(ctx, "references", p["image_id"], "キャラクター画像")])
         data["seconds"] = f"{max(H3_MIN_AUDIO_S, float(scene['duration'])):g}"
         data["mute"] = "true"
     if scene.get("seed") is not None:
         data["seed"] = str(scene["seed"])
-    res, frames = await generate_clip(job, ctx, h3.ENDPOINTS["ref2va"], data, files, tag=tag, scene=scene, p=p, raw=raw, clip=clip)
+    requested_provider = provider_for(p, bool(getattr(ctx.muse, "configured", False)))
+    image_path = ctx.ledger.abs_path(ctx.ledger.get_output(p["image_id"])["path"])
+    res, frames = await generate_clip(job, ctx, h3.ENDPOINTS["ref2va"], data, files, tag=tag, scene=scene, p=p, raw=raw, clip=clip,
+                                      provider=requested_provider, muse_images=[image_path], muse_audios=[wav] if lipsync else [])
     await record_scene(job, ctx, "MV", proj["id"], scene, res, clip, thumb, started, frames, tag)
 
 
+async def _generate_h3(job: Job, ctx: Ctx, endpoint: str, data: dict, files: list, *, tag: str, raw: Path) -> dict:
+    async with h3._client(ctx) as c:
+        job.message = f"{tag}: H3 に送っています"
+        res = await h3._generate(job, c, endpoint, data, files, prefix=f"{tag}: ")
+        if not res.get("video_url"):
+            raise JobFailed("H3 が動画を返しませんでした")
+        job.progress, job.message = 0.99, f"{tag}: 動画を取り込んでいます"
+        await download(c, res["video_url"], raw)
+    return res
+
+
+async def _generate_muse(job: Job, ctx: Ctx, *, tag: str, scene: dict, p: dict, raw: Path, images: list[Path],
+                         audios: list[Path], draft_video: Path | None = None) -> dict:
+    store = getattr(ctx, "muse", None)
+    key = store.get() if store is not None else None
+    if not key:
+        raise JobFailed("Muse API が接続されていません。管理画面で認証するか、H3のみを選んでください")
+    ratio = p.get("aspect")
+    if ratio == "custom":
+        ratio = f"{p['width']}:{p['height']}"
+    prompt = str(scene.get("prompt") or "")
+    reference_videos = None
+    if draft_video is not None:
+        prompt = "Use @Video1 as the H3 draft. Regenerate the same shot with smoother continuous motion and no frozen frame; preserve the composition and timing unless the shot direction requires a change.\n" + prompt
+        reference_videos = [draft_video]
+    if audio_for(p, "muse") == "muse":
+        prompt += "\nGenerate the requested song, voice, ambience and sound effects together when supported."
+    job.message = f"{tag}: Muse に送っています"
+    payload = muse.build_payload(prompt, float(scene["duration"]), ratio, reference_images=images,
+                                 reference_videos=reference_videos,
+                                 reference_audios=audios if audio_for(p, "muse") == "muse" else None)
+    client = muse.MuseClient(key)
+    result = await client.create_and_download(payload, raw)
+    result.setdefault("provider", "muse")
+    result.setdefault("duration_s", float(scene["duration"]))
+    return result
+
+
+async def _prepare_muse_video_reference(job: Job, source: Path, ratio: str) -> Path:
+    """Museのreference_videosに必要な24fps・出力寸法へH3の確認版を変換する。"""
+    try:
+        width, height = muse.OUTPUT_SIZES[ratio]
+    except KeyError as e:
+        raise JobFailed(f"Muse用の参照動画サイズを解決できません: {ratio}") from e
+    target = source.with_name(source.stem + "_muse_reference.mp4")
+    vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+          f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2, fps=24, setsar=1, format=yuv420p")
+    await _ffmpeg(lambda exe, tmp: [exe, "-y", "-i", str(source), "-vf", vf, "-an", "-c:v", "libx264",
+                                    "-pix_fmt", "yuv420p", "-r", "24", str(tmp)], target,
+                  "Muse用のH3確認版の整形")
+    return target
+
+
 async def generate_clip(job: Job, ctx: Ctx, endpoint: str, data: dict, files: list, *, tag: str, scene: dict, p: dict, raw: Path, clip: Path,
-                        keep_audio: bool = False) -> tuple:
+                        keep_audio: bool = False, provider: str | None = None, muse_images: list[Path] | None = None,
+                        muse_audios: list[Path] | None = None) -> tuple:
     """H3 にシーン 1 つを頼み(進みは job に写す)、できた動画を取り込んで、ちょうどの尺のクリップ clip に整える(MV もショート動画も同じ)。
     (H3 の結果, クリップのコマ数)を返す。keep_audio なら H3 の音を残す(ショート動画の「どちらも無し」)。"""
     try:
-        async with h3._client(ctx) as c:
-            job.message = f"{tag}: H3 に送っています"
-            res = await h3._generate(job, c, endpoint, data, files, prefix=f"{tag}: ")      # 中止は H3 への interrupt(h3.cancel)
-            if not res.get("video_url"):
-                raise JobFailed("H3 が動画を返しませんでした")
-            job.progress, job.message = 0.99, f"{tag}: 動画を取り込んでいます"
-            await download(c, res["video_url"], raw)
-        # ここまで来たら、生成済みの動画を捨てない(中止の要求が来ていても、クリップにして残す)
+        provider = provider or provider_for(p, bool(getattr(ctx.muse, "configured", False)))
+        images, audios = muse_images or [], muse_audios or []
+        if provider == "muse":
+            res = await _generate_muse(job, ctx, tag=tag, scene=scene, p=p, raw=raw, images=images, audios=audios)
+            keep_audio = audio_for(p, "muse") == "muse"
+        else:
+            res = await _generate_h3(job, ctx, endpoint, data, files, tag=tag, raw=raw)
+            if provider == "h3_then_muse":
+                draft = raw.with_name(raw.stem + "_h3.mp4")
+                raw.replace(draft)
+                muse_reference = None
+                try:
+                    ratio = p.get("aspect") if p.get("aspect") != "custom" else f"{p['width']}:{p['height']}"
+                    muse_reference = await _prepare_muse_video_reference(job, draft, ratio)
+                    res = await _generate_muse(job, ctx, tag=tag, scene=scene, p=p, raw=raw, images=images, audios=audios, draft_video=muse_reference)
+                    keep_audio = audio_for(p, "muse") == "muse"
+                except JobFailed as e:
+                    if "接続されていません" not in str(e):
+                        raise
+                    job.message = f"{tag}: Muse未接続のためH3確認版を採用しています"
+                    raw = draft
+                    res = {"provider": "h3", "duration_s": scene["duration"], "note": "Muse未接続"}
+                finally:
+                    if muse_reference is not None:
+                        muse_reference.unlink(missing_ok=True)
+                    draft.unlink(missing_ok=True)
         frames = scene.get("frame_count") or max(1, round(scene["duration"] * mvclip.FPS))
         pad = mvclip.pad_seconds(frames, res.get("duration_s"))
+        if str(p.get("upscale") or "auto") != "none" and str(res.get("provider") or provider) == "muse":
+            if upscale.configured():
+                upscaled = raw.with_name(raw.stem + "_upscaled.mp4")
+                job.message = f"{tag}: 720pからアップスケールしています"
+                await upscale.run(raw, upscaled, int(p["width"]), int(p["height"]))
+                raw.unlink(missing_ok=True)
+                upscaled.replace(raw)
+                res["upscale"] = "configured-command"
+            elif str(p.get("upscale") or "auto") == "animesharp":
+                raise JobFailed("AnimeSharp系アップスケーラーが未設定です。管理者設定の [muse] upscaler_command を確認してください")
+            else:
+                res["upscale"] = "not-configured"
+                job.message = f"{tag}: 720pのまま尺と寸法を整えています(アップスケーラー未設定)"
         job.message = f"{tag}: 尺をそろえています"
-        await _ffmpeg(lambda exe, tmp: mvclip.finish_args(exe, raw, tmp, frames, p["width"], p["height"], mvclip.FPS, pad, keep_audio), clip,
+        await _ffmpeg(lambda exe, tmp: mvclip.finish_args(exe, raw, tmp, frames, p["width"], p["height"], mvclip.FPS, pad, keep_audio, res.get("duration_s")), clip,
                       f"{tag} のクリップの整形")
     finally:
         raw.unlink(missing_ok=True)
@@ -374,22 +464,32 @@ async def _assemble(job: Job, ctx: Ctx) -> None:
     pid, p = proj["id"], proj["params"]
     work = work_dir(ctx.outputs_dir, pid)
     scenes, clips = ready_clips(proj, work)
+    muse_audio = audio_for(p, provider_for(p, bool(getattr(ctx.muse, "configured", False)))) == "muse"
     song = work / "song.wav"
-    if not song.is_file():
-        rec = ctx.ledger.get_output(p["song_id"])
-        song = ctx.ledger.abs_path(rec["path"]) if rec is not None else song
+    if not muse_audio:
         if not song.is_file():
-            raise JobFailed("曲のファイルが見つかりません")
+            rec = ctx.ledger.get_output(p["song_id"])
+            song = ctx.ledger.abs_path(rec["path"]) if rec is not None else song
+            if not song.is_file():
+                raise JobFailed("曲のファイルが見つかりません")
     duration = float((p.get("analysis") or {}).get("duration") or sum(s["duration"] for s in scenes))
     listing, video_only, dest = work / "concat.txt", work / "video_only.mp4", final_path(ctx.outputs_dir, pid)
     try:
         job.progress, job.message = 0.1, "シーンをつないでいます"
         await asyncio.to_thread(listing.write_text, mvclip.concat_list(clips), "utf-8")
-        await _ffmpeg(lambda exe, tmp: mvclip.concat_args(exe, listing, tmp), video_only, "シーンの結合", duration)
+        if muse_audio or audio_for(p, provider_for(p, bool(getattr(ctx.muse, "configured", False)))) == "none":
+            job.progress, job.message = 0.6, "Museの音声を保持しています" if muse_audio else "音声なしで仕上げています"
+            await _ffmpeg(lambda exe, tmp: mvclip.concat_args(exe, listing, tmp,
+                                                                drop_audio=audio_for(p, provider_for(p, bool(getattr(ctx.muse, "configured", False)))) == "none",
+                                                                faststart=True), dest, "映像と音声の仕上げ", duration)
+        else:
+            await _ffmpeg(lambda exe, tmp: mvclip.concat_args(exe, listing, tmp, drop_audio=False,
+                                                                faststart=False), video_only, "シーンの結合", duration)
         if job.cancel_requested:
             raise JobCancelled()
-        job.progress, job.message = 0.6, "元の曲を載せています"
-        await _ffmpeg(lambda exe, tmp: mvclip.mux_args(exe, video_only, song, tmp, duration), dest, "曲の差し替え", duration)
+        if not muse_audio and audio_for(p, provider_for(p, bool(getattr(ctx.muse, "configured", False)))) != "none":
+            job.progress, job.message = 0.6, "元の曲を載せています"
+            await _ffmpeg(lambda exe, tmp: mvclip.mux_args(exe, video_only, song, tmp, duration), dest, "曲の差し替え", duration)
     finally:
         listing.unlink(missing_ok=True)
         video_only.unlink(missing_ok=True)

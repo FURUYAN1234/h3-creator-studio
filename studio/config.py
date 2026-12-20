@@ -58,6 +58,7 @@ class Settings:
         # RAM の少ない PC で、GPU の仕事の前に待機中の読み上げ・同梱 LLM を止めるか(auto = 搭載 RAM 32GiB 未満のとき / always / never)
         self.free_cpu_engines = str(data.get("gpu", {}).get("free_cpu_engines", "auto")).strip().lower()
         self.mv = dict(data.get("mv", {}))     # MV・ショート動画の音声処理などの設定。tools_python = Demucs と librosa の入った Python
+        self.muse = dict(data.get("muse", {})) # Muse の任意設定。キーはここへ保存せず、upscaler_command だけを許可する
 
     def component_names(self) -> list[str]:
         return [n for n, c in self.components.items() if c.get("enabled", True)]

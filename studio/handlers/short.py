@@ -27,7 +27,7 @@ from pathlib import Path
 from .. import config, mv_audio, mvclip, mvscript, mvsub, shortscript
 from ..jobs import Ctx, Handler, Job, JobCancelled, JobFailed
 from ..llm import LlmError
-from ..mv import concept_from_song, scene_clip_name, scene_thumb_name, scene_vocals_name
+from ..mv import concept_from_song, scene_clip_name, scene_thumb_name, scene_vocals_name, provider_for, audio_for
 from ..short import make_scenes, person_index, plan_speech_scenes, sentence_text, split_sentences, work_dir
 from ..tts import TtsError
 from . import h3
@@ -305,7 +305,11 @@ async def run_scene(job: Job, ctx: Ctx) -> None:
     files = await asyncio.to_thread(lambda: [h3._load_file(ctx, "references", images[r]["id"], "参照画像") for r in refs]
                                     + ([h3._file_part("references", wav)] if wav is not None else []))
     endpoint = h3.ENDPOINTS["ref2va" if files else "t2va"]
-    res, frames = await mvh.generate_clip(job, ctx, endpoint, data, files, tag=tag, scene=scene, p=p, raw=raw, clip=clip, keep_audio=timeline == "free")
+    requested_provider = provider_for(p, bool(getattr(ctx.muse, "configured", False)))
+    image_paths = [ctx.ledger.abs_path(ctx.ledger.get_output(images[r]["id"])["path"]) for r in refs]
+    res, frames = await mvh.generate_clip(job, ctx, endpoint, data, files, tag=tag, scene=scene, p=p, raw=raw, clip=clip,
+                                          keep_audio=timeline == "free", provider=requested_provider,
+                                          muse_images=image_paths, muse_audios=[wav] if wav is not None else [])
     await mvh.record_scene(job, ctx, LABEL, pid, scene, res, clip, thumb, started, frames, tag)
 
 
@@ -326,9 +330,10 @@ async def _assemble(job: Job, ctx: Ctx) -> None:
     scenes, clips = mvh.ready_clips(proj, work)
     timeline, final_audio = p["timeline"], p.get("final_audio") or "auto"
     duration = float((p.get("analysis") or {}).get("duration") or sum(s["duration"] for s in scenes))
-    # 音声: 無し(final_audio = none)/ 読み上げ(+ 曲を BGM)/ 曲 / free は H3 の音(クリップに残してある)をそのまま
+    muse_audio = audio_for(p, provider_for(p, bool(getattr(ctx.muse, "configured", False)))) == "muse"
+    # 音声: Museの音声を保持 / 無し(final_audio = none) / 読み上げ(+ 曲を BGM) / 曲 / free は H3 の音
     narration = song = song_s = None
-    if final_audio != "none":
+    if final_audio != "none" and not muse_audio:
         if timeline == "speech":
             narration = work / "narration.wav"
             if not narration.is_file():
@@ -350,7 +355,7 @@ async def _assemble(job: Job, ctx: Ctx) -> None:
         ass, srt = work / "subtitles.ass", work / "subtitles.srt"
         count = await asyncio.to_thread(mvsub.write_subtitles, sentences, p["width"], p["height"], ass, srt, _subtitle_font())
         log.info("ショート動画 %s: テロップを %d 枚作りました", pid, count)
-    final_concat = narration is None and song is None and ass is None     # 音声もテロップも足さない(音声なし・free)なら、つないだものがそのまま最終の動画
+    final_concat = narration is None and song is None and ass is None     # Muse音声またはfreeの音をそのまま使う場合もここ
     try:
         job.progress, job.message = 0.1, "シーンをつないでいます"
         await asyncio.to_thread(listing.write_text, mvclip.concat_list(clips), "utf-8")

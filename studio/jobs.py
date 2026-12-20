@@ -127,6 +127,7 @@ class Ctx:
     llm: object = None            # studio.llm.Llm(歌詞づくりなど、LLM を使う prepare が使う)
     tts: object = None            # studio.tts.Tts(ショート動画が、セリフ・ナレーションの読み上げに使う)
     free_cpu_engines: str = "never"   # [gpu] free_cpu_engines(auto / always / never)。main は studio.toml の値(既定 auto)を入れる
+    muse: object = None           # studio.muse.MuseCredentialStore。キーはプロセスメモリだけに置く
 
 
 @dataclass
