@@ -344,7 +344,7 @@ async def _prepare_muse_video_reference(job: Job, source: Path, ratio: str) -> P
     vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
           f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2, fps=24, setsar=1, format=yuv420p")
     await _ffmpeg(lambda exe, tmp: [exe, "-y", "-i", str(source), "-vf", vf, "-an", "-c:v", "libx264",
-                                    "-pix_fmt", "yuv420p", "-r", "24", str(tmp)], target,
+                                    "-pix_fmt", "yuv420p", "-r", "24", "-f", "mp4", str(tmp)], target,
                   "Muse用のH3確認版の整形")
     return target
 

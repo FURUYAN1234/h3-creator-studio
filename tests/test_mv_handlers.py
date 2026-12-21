@@ -1239,6 +1239,32 @@ class MuseDraftFallbackTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(original.read_bytes(), b"original project asset")
             self.assertEqual(set(root.iterdir()), {original, clip})
 
+    @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg / ffprobe が PATH に無い")
+    async def test_disconnected_muse_writes_a_playable_h3_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, raw, clip = (root / name for name in ("source.mp4", "raw.mp4", "clip.mp4"))
+            ffmpeg("-f", "lavfi", "-i", "color=blue:s=64x36:r=24:d=0.5",
+                   "-c:v", "libx264", "-threads", 1, source)
+            before = source.read_bytes()
+
+            async def generate_h3(*_args, raw, **_kwargs):
+                shutil.copyfile(source, raw)
+                return {"provider": "h3", "duration_s": 0.5}
+
+            ctx = types.SimpleNamespace(muse=types.SimpleNamespace(get=lambda: None))
+            with mock.patch.object(mvh, "_generate_h3", side_effect=generate_h3):
+                result, frames = await mvh.generate_clip(
+                    types.SimpleNamespace(message=""), ctx, "unused", {}, [], tag="scene 1",
+                    scene={"duration": 0.5, "frame_count": 12},
+                    p={"aspect": "16:9", "width": 64, "height": 36, "video_provider": "h3_then_muse"},
+                    raw=raw, clip=clip,
+                )
+
+            self.assertEqual((result["provider"], frames, frames_of(clip)), ("h3", 12, 12))
+            self.assertEqual(source.read_bytes(), before)
+            self.assertEqual(set(root.iterdir()), {source, clip})
+
 
 if __name__ == "__main__":
     unittest.main()
