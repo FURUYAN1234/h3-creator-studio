@@ -1196,5 +1196,49 @@ class EndToEndTest(HandlerBase):
         self.assertTrue(self.ledger.abs_path(view2["output"]["path"]).is_file())          # 作業フォルダを消しても、最終の MV は残る
 
 
+class MuseDraftFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnected_muse_finishes_the_existing_h3_draft(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            raw = root / "scene_raw.mp4"
+            clip = root / "scene.mp4"
+            reference = root / "scene_muse_reference.mp4"
+            original = root / "original.mp4"
+            original.write_bytes(b"original project asset")
+            draft_bytes = b"generated H3 draft"
+            ctx = types.SimpleNamespace(muse=types.SimpleNamespace(get=lambda: None))
+            job = types.SimpleNamespace(message="")
+
+            async def generate_h3(_job, _ctx, _endpoint, _data, _files, *, tag, raw):
+                raw.write_bytes(draft_bytes)
+                return {"provider": "h3", "duration_s": 5}
+
+            async def prepare_reference(_job, draft, _ratio):
+                self.assertEqual(draft.read_bytes(), draft_bytes)
+                reference.write_bytes(b"Muse reference")
+                return reference
+
+            async def finish_clip(make_cmd, target, _label, *args):
+                cmd = make_cmd("ffmpeg", target)
+                input_path = Path(cmd[cmd.index("-i") + 1])
+                self.assertEqual(input_path.read_bytes(), draft_bytes)
+                target.write_bytes(b"finished H3 clip")
+
+            with mock.patch.object(mvh, "_generate_h3", side_effect=generate_h3), \
+                 mock.patch.object(mvh, "_prepare_muse_video_reference", side_effect=prepare_reference), \
+                 mock.patch.object(mvh, "_ffmpeg", side_effect=finish_clip):
+                result, frames = await mvh.generate_clip(
+                    job, ctx, "unused", {}, [], tag="scene 1",
+                    scene={"duration": 5, "frame_count": 120},
+                    p={"aspect": "16:9", "width": 768, "height": 448, "video_provider": "h3_then_muse"},
+                    raw=raw, clip=clip,
+                )
+
+            self.assertEqual((result["provider"], frames), ("h3", 120))
+            self.assertEqual(clip.read_bytes(), b"finished H3 clip")
+            self.assertEqual(original.read_bytes(), b"original project asset")
+            self.assertEqual(set(root.iterdir()), {original, clip})
+
+
 if __name__ == "__main__":
     unittest.main()

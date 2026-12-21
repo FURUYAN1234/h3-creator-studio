@@ -375,7 +375,8 @@ async def generate_clip(job: Job, ctx: Ctx, endpoint: str, data: dict, files: li
                     if "接続されていません" not in str(e):
                         raise
                     job.message = f"{tag}: Muse未接続のためH3確認版を採用しています"
-                    raw = draft
+                    # Restore the H3 input before the finally block cleans up the Muse draft.
+                    draft.replace(raw)
                     res = {"provider": "h3", "duration_s": scene["duration"], "note": "Muse未接続"}
                 finally:
                     if muse_reference is not None:
